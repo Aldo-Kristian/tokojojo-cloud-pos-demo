@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,7 +46,6 @@ import dev.hasino.tokojojo.stock.data.ScanMatch
 import dev.hasino.tokojojo.stock.data.StockDraftOperation
 import dev.hasino.tokojojo.stock.data.baseQuantity
 import dev.hasino.tokojojo.stock.data.convertUnitCost
-import dev.hasino.tokojojo.stock.data.formatQuantity
 import dev.hasino.tokojojo.stock.data.formatRupiah
 import dev.hasino.tokojojo.stock.data.formatThousands
 import dev.hasino.tokojojo.stock.data.lineSubtotal
@@ -63,6 +63,8 @@ import dev.hasino.tokojojo.stock.ui.components.ProductAvatar
 import dev.hasino.tokojojo.stock.ui.components.SecondaryButton
 import dev.hasino.tokojojo.stock.ui.components.SectionHeader
 import dev.hasino.tokojojo.stock.ui.components.TokoCard
+import dev.hasino.tokojojo.stock.ui.components.formatQuantityDisplay
+import dev.hasino.tokojojo.stock.ui.components.quantityInputError
 import dev.hasino.tokojojo.stock.ui.components.tokoFieldColors
 import dev.hasino.tokojojo.stock.ui.icons.TokoIcons
 import dev.hasino.tokojojo.stock.ui.theme.Dimens
@@ -93,17 +95,22 @@ fun ReceiveScreen(
     }
     var supplierMenu by remember { mutableStateOf(false) }
     var scannerOpen by remember { mutableStateOf(false) }
-    var lines by remember { mutableStateOf(state.receiveDraft?.lines ?: emptyList()) }
+    var rowsState by remember {
+        mutableStateOf(ReceiveRowsState.fromLines(state.receiveDraft?.lines ?: emptyList()))
+    }
     var reference by remember { mutableStateOf(state.receiveDraft?.reference ?: "INV-SR-2026-1124") }
     var notes by remember { mutableStateOf(state.receiveDraft?.notes ?: "") }
-    var unitMenuLine by remember { mutableStateOf<Int?>(null) }
+    var unitMenuRow by remember { mutableStateOf<Long?>(null) }
     var draftSaved by remember { mutableStateOf(false) }
     var validation by remember { mutableStateOf<String?>(null) }
     var baselineReceipts by remember { mutableStateOf(state.receipts.size) }
 
+    val quantityError = rowsState.quantityError()
+
     LaunchedEffect(state.receipts.size) {
         if (state.receipts.size > baselineReceipts) {
-            lines = emptyList()
+            rowsState = ReceiveRowsState()
+            unitMenuRow = null
             reference = ""
             notes = ""
             draftSaved = false
@@ -115,23 +122,19 @@ fun ReceiveScreen(
     fun addProduct(match: ScanMatch) {
         val product = match.product
         val unit = match.unit
-        val existing = lines.indexOfFirst { it.productId == product.id && it.unitId == unit.id }
-        lines =
-            if (existing >= 0) {
-                lines.toMutableList().also { it[existing] = it[existing].copy(quantity = it[existing].quantity + BigDecimal.ONE) }
-            } else {
-                lines +
-                    ReceiveLine(
-                        productId = product.id,
-                        unitId = unit.id,
-                        quantity = BigDecimal.ONE,
-                        unitCost =
-                            product.cost?.let {
-                                convertUnitCost(it, unit.conversionQty)
-                            } ?: 0,
-                        unitCostText = if (product.cost == null) "" else null,
-                    )
-            }
+        rowsState =
+            rowsState.addOrIncrement(
+                ReceiveLine(
+                    productId = product.id,
+                    unitId = unit.id,
+                    quantity = BigDecimal.ONE,
+                    unitCost =
+                        product.cost?.let {
+                            convertUnitCost(it, unit.conversionQty)
+                        } ?: 0,
+                    unitCostText = if (product.cost == null) "" else null,
+                ),
+            )
         validation = null
     }
 
@@ -206,7 +209,7 @@ fun ReceiveScreen(
             onAction = { scannerOpen = true },
         )
 
-        if (lines.isEmpty()) {
+        if (rowsState.rows.isEmpty()) {
             TokoCard {
                 EmptyState(
                     title = "Belum ada baris barang",
@@ -216,18 +219,34 @@ fun ReceiveScreen(
                 )
             }
         } else {
-            lines.forEachIndexed { index, line ->
+            rowsState.rows.forEach { row ->
+                val line = row.line
                 val product = state.products.firstOrNull { it.id == line.productId }
                 if (product != null) {
                     ReceiveLineCard(
                         product = product,
                         line = line,
-                        unitMenuOpen = unitMenuLine == index,
-                        onUnitMenuChange = { unitMenuLine = if (it) index else null },
-                        onChange = { updated ->
-                            lines = lines.toMutableList().also { it[index] = updated }
+                        quantityText = rowsState.quantityText(row),
+                        quantityError = quantityInputError(rowsState.quantityText(row), allowZero = false),
+                        unitMenuOpen = unitMenuRow == row.id,
+                        onUnitMenuChange = { open ->
+                            unitMenuRow =
+                                when {
+                                    open -> row.id
+                                    unitMenuRow == row.id -> null
+                                    else -> unitMenuRow
+                                }
                         },
-                        onRemove = { lines = lines.toMutableList().also { it.removeAt(index) } },
+                        onQuantityTextChange = { raw ->
+                            rowsState = rowsState.setText(row.id, raw)
+                        },
+                        onChange = { updated ->
+                            rowsState = rowsState.update(row.id, updated)
+                        },
+                        onRemove = {
+                            rowsState = rowsState.remove(row.id)
+                            if (unitMenuRow == row.id) unitMenuRow = null
+                        },
                     )
                 }
             }
@@ -241,7 +260,7 @@ fun ReceiveScreen(
             ) {
                 Text("Total faktur", color = colors.inkSecondary, fontFamily = PlusJakarta, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    formatRupiah(receiptTotal(lines)),
+                    formatRupiah(receiptTotal(rowsState.lines)),
                     color = colors.primary,
                     fontFamily = PlusJakarta,
                     fontSize = 22.sp,
@@ -292,7 +311,7 @@ fun ReceiveScreen(
                             supplierId = supplierId,
                             reference = reference,
                             notes = notes,
-                            lines = lines,
+                            lines = rowsState.lines,
                         ),
                     )
                     draftSaved = true
@@ -307,21 +326,25 @@ fun ReceiveScreen(
                             validation = "Supplier wajib dipilih."
                         }
 
-                        lines.isEmpty() -> {
+                        rowsState.lines.isEmpty() -> {
                             validation = "Tambahkan minimal satu baris barang."
                         }
 
-                        lines.any { it.quantity <= BigDecimal.ZERO } -> {
+                        quantityError != null -> {
+                            validation = quantityError
+                        }
+
+                        rowsState.lines.any { it.quantity <= BigDecimal.ZERO } -> {
                             validation = "Jumlah harus lebih dari nol."
                         }
 
-                        lines.any { it.unitCost <= 0 } -> {
+                        rowsState.lines.any { it.unitCost <= 0 } -> {
                             validation = "Harga satuan wajib diisi."
                         }
 
                         else -> {
                             validation = null
-                            onSubmit(supplierId, reference, notes, lines)
+                            onSubmit(supplierId, reference, notes, rowsState.lines)
                         }
                     }
                 },
@@ -340,13 +363,21 @@ fun ReceiveScreen(
 private fun ReceiveLineCard(
     product: Product,
     line: ReceiveLine,
+    quantityText: String,
+    quantityError: String?,
     unitMenuOpen: Boolean,
     onUnitMenuChange: (Boolean) -> Unit,
+    onQuantityTextChange: (String) -> Unit,
     onChange: (ReceiveLine) -> Unit,
     onRemove: () -> Unit,
 ) {
     val colors = LocalTokoColors.current
     val unit = unitFor(product, line.unitId)
+    var quantityFocused by remember(product.id, line.unitId) { mutableStateOf(false) }
+    val visibleQuantityError =
+        quantityError?.takeIf {
+            quantityText.isNotBlank() && !quantityText.endsWith(",") && !quantityText.endsWith(".")
+        }
     TokoCard {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -394,7 +425,7 @@ private fun ReceiveLineCard(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        "${option.name} (${formatQuantity(option.conversionQty)}x)",
+                                        "${option.name} (${formatQuantityDisplay(option.conversionQty)}x)",
                                         fontFamily = PlusJakarta,
                                         fontSize = 14.sp,
                                     )
@@ -425,13 +456,30 @@ private fun ReceiveLineCard(
                     }
                 }
                 OutlinedTextField(
-                    value = formatQuantity(line.quantity),
+                    value = quantityText,
                     onValueChange = { raw ->
-                        parseQuantity(raw)?.let { qty -> onChange(line.copy(quantity = qty)) }
+                        val filtered = raw.filter { it.isDigit() || it == ',' || it == '.' }
+                        onQuantityTextChange(filtered)
+                        parseQuantity(filtered)?.let { qty -> onChange(line.copy(quantity = qty)) }
                     },
-                    modifier = Modifier.width(96.dp),
+                    modifier =
+                        Modifier
+                            .width(96.dp)
+                            .onFocusChanged { focusState ->
+                                if (quantityFocused && !focusState.isFocused) {
+                                    parseQuantity(quantityText)?.let {
+                                        onQuantityTextChange(formatQuantityDisplay(it))
+                                    }
+                                }
+                                quantityFocused = focusState.isFocused
+                            },
                     label = { Text("Qty", fontSize = 14.sp) },
                     singleLine = true,
+                    isError = visibleQuantityError != null,
+                    supportingText =
+                        visibleQuantityError?.let { message ->
+                            { Text(message, color = colors.danger, fontSize = 14.sp) }
+                        },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     shape = RoundedCornerShape(Dimens.radiusSm),
                     colors = tokoFieldColors(),
@@ -465,7 +513,7 @@ private fun ReceiveLineCard(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    "= ${baseQuantity(product, line)} ${product.baseUnit.name}",
+                    "= ${formatQuantityDisplay(baseQuantity(product, line))} ${product.baseUnit.name}",
                     color = colors.inkMuted,
                     fontFamily = PlusJakarta,
                     fontSize = 14.sp,
