@@ -62,17 +62,31 @@ export function pageInfo(page: PageInput, total: number): PageInfo {
   };
 }
 
+// The tiebreaker alias is derived from each list's fallback and assumes a
+// simple `alias.column` expression. Complex sort expressions need explicit
+// handling.
+function sortTiebreaker(expression: string): string {
+  const separator = expression.indexOf(".");
+  if (separator <= 0) return "id";
+  return `${expression.slice(0, separator)}.id`;
+}
+
 export function resolveSort(
   sort: { field: string; direction: "ASC" | "DESC" } | null | undefined,
   allowed: Record<string, string>,
   fallback: string,
-): { expression: string; direction: "ASC" | "DESC" } {
-  if (!sort) return { expression: fallback, direction: "DESC" };
+): {
+  expression: string;
+  direction: "ASC" | "DESC";
+  tiebreaker: string;
+} {
+  const tiebreaker = sortTiebreaker(fallback);
+  if (!sort) return { expression: fallback, direction: "DESC", tiebreaker };
   const expression = allowed[sort.field];
   if (!expression) {
     throw validationFailed(`Sort field ${sort.field} tidak didukung.`);
   }
-  return { expression, direction: sort.direction };
+  return { expression, direction: sort.direction, tiebreaker };
 }
 
 export function isUniqueViolation(error: unknown): boolean {
