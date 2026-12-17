@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { getPepper, hashPassword } from "../auth/passwords.ts";
+import { getPepper, hashPassword, verifyPassword } from "../auth/passwords.ts";
 import {
   canManageUser,
   hasPermission,
@@ -25,6 +25,7 @@ import {
 } from "../auth/repository.ts";
 import { userRowToContextUser } from "../auth/user-mapper.ts";
 import {
+  type DbClient,
   normalizePage,
   type PageInfo,
   pageInfo,
@@ -38,6 +39,10 @@ import {
   notFound,
   validationFailed,
 } from "../graphql/errors.ts";
+import {
+  runWriteRequest,
+  writeRequestFingerprint,
+} from "../idempotency/write-requests.ts";
 
 export interface UserPageView {
   items: ContextUser[];
@@ -191,6 +196,7 @@ export async function getUser(id: string): Promise<ContextUser | null> {
 export async function createUser(
   context: RequestContext,
   input: {
+    clientRequestId?: string | null;
     name: string;
     username: string;
     password: string;
@@ -214,10 +220,15 @@ export async function createUser(
   const passwordHash = await context.auth.argon2.run(() =>
     hashPassword(input.password, pepper),
   );
+  const fingerprint = writeRequestFingerprint({
+    name,
+    username,
+    role: input.role,
+  });
 
   const client = await getSqlClient();
   try {
-    return await client.begin(async (transaction) => {
+    const write = async (transaction: DbClient) => {
       const user = await insertUser(transaction, {
         name,
         username,
@@ -232,8 +243,41 @@ export async function createUser(
         entityId: user.id,
         metadata: { username: user.username, role: user.role },
       });
-      return toContext(user);
-    });
+      return { resultType: "USER" as const, resultId: user.id };
+    };
+    const outcome =
+      input.clientRequestId != null
+        ? await runWriteRequest(
+            context,
+            "createUser",
+            input.clientRequestId,
+            fingerprint,
+            write,
+          )
+        : { ...(await client.begin(write)), replay: false as const };
+    if (outcome.replay) {
+      const existing = await findUserById(outcome.resultId);
+      let validPassword = false;
+      if (existing) {
+        try {
+          const pepper = getPepper(
+            context.auth.peppers,
+            existing.passwordPepperVersion,
+          );
+          validPassword = await context.auth.argon2.run(() =>
+            verifyPassword(existing.passwordHash, input.password, pepper),
+          );
+        } catch {
+          validPassword = false;
+        }
+      }
+      if (!validPassword) {
+        throw conflict("clientRequestId sudah dipakai dengan data berbeda.");
+      }
+    }
+    const created = await getUser(outcome.resultId);
+    if (!created) throw notFound("Pengguna tidak ditemukan.");
+    return created;
   } catch (error) {
     if ((error as { code?: string }).code === "23505") {
       throw conflict("Username sudah dipakai.");
