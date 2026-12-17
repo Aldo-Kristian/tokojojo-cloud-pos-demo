@@ -20,13 +20,21 @@ import {
   useToast,
 } from "@tokojojo/ui";
 import { KeyRound, Plus } from "lucide-solid";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 
 import { useAuth } from "../../app/auth";
+import { isMockDataSource } from "../../app/dataSource";
+import { can } from "../../app/permissions";
 import { assignableRoles, canAssignRole, roleMeta } from "../../app/rbac";
+import {
+  invalidateMutation,
+  isUnknownOutcome,
+  partialSaveId,
+} from "../../data/mutations";
+import { queryKeys } from "../../data/queryKeys";
 import { repository } from "../../data/repository";
 import type { Role, User } from "../../data/types";
-import { formatDateTime } from "../../lib/format";
+import { formatDateTime, formatOptionalText } from "../../lib/format";
 
 type UsersTab = "PENGGUNA" | "AUDIT";
 
@@ -40,6 +48,11 @@ export function UsersPage() {
   const [temporaryPassword, setTemporaryPassword] = createSignal<string | null>(
     null,
   );
+  const [newPassword, setNewPassword] = createSignal("");
+  const [createdUserId, setCreatedUserId] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+  const mockMode = isMockDataSource();
+  const isEditMode = () => Boolean(editing() || createdUserId());
   const [form, setForm] = createSignal({
     name: "",
     username: "",
@@ -50,12 +63,14 @@ export function UsersPage() {
   });
 
   const usersQuery = createQuery(() => ({
-    queryKey: ["users"],
+    queryKey: queryKeys.users(auth.user()?.id),
     queryFn: () => repository.listUsers(),
+    enabled: can(auth.user()?.role, "users:read"),
   }));
   const auditQuery = createQuery(() => ({
-    queryKey: ["audit"],
+    queryKey: queryKeys.audit(auth.user()?.id),
     queryFn: () => repository.listAuditEvents(),
+    enabled: can(auth.user()?.role, "audit:read"),
   }));
 
   const users = createMemo(() => {
@@ -79,7 +94,14 @@ export function UsersPage() {
     );
   });
 
+  onCleanup(() => {
+    setTemporaryPassword(null);
+    setNewPassword("");
+  });
+
   const openEditor = (user: User | null) => {
+    setNewPassword("");
+    setCreatedUserId(user?.id ?? "");
     setForm({
       name: user?.name ?? "",
       username: user?.username ?? "",
@@ -94,8 +116,13 @@ export function UsersPage() {
   const availableRoles = () => assignableRoles(auth.user()?.role ?? "CASHIER");
 
   const saveUser = async () => {
+    if (saving()) return;
     if (!form().name.trim() || !form().username.trim()) {
       toast.notify("Nama dan username wajib diisi.", "danger");
+      return;
+    }
+    if (!isEditMode() && !mockMode && !newPassword()) {
+      toast.notify("Password awal wajib diisi.", "danger");
       return;
     }
     if (!canAssignRole(auth.user()?.role ?? "CASHIER", form().role)) {
@@ -105,25 +132,46 @@ export function UsersPage() {
       );
       return;
     }
+    setSaving(true);
     try {
-      await repository.saveUser({
-        id: editing()?.id ?? "",
-        name: form().name.trim(),
-        username: form().username.trim().toLowerCase(),
-        role: form().role,
-        email: form().email.trim(),
-        phone: form().phone.trim(),
-        active: form().active,
-        lastLogin: editing()?.lastLogin ?? new Date().toISOString(),
-      });
+      await repository.saveUser(
+        {
+          id: editing()?.id ?? createdUserId(),
+          name: form().name.trim(),
+          username: form().username.trim().toLowerCase(),
+          role: form().role,
+          email: form().email.trim(),
+          phone: form().phone.trim(),
+          active: form().active,
+          lastLogin: editing()?.lastLogin ?? new Date().toISOString(),
+        },
+        newPassword() || undefined,
+      );
     } catch (caught) {
+      const savedId = partialSaveId(caught);
+      if (savedId) setCreatedUserId(savedId);
+      if (isUnknownOutcome(caught) || savedId) {
+        await invalidateMutation(
+          queryClient,
+          auth.user()?.id,
+          editing() || savedId ? "updateUser" : "createUser",
+        );
+      }
       toast.notify(
         caught instanceof Error ? caught.message : "Pengguna gagal disimpan.",
         "danger",
       );
       return;
+    } finally {
+      setSaving(false);
     }
-    await queryClient.invalidateQueries({ queryKey: ["users"] });
+    await invalidateMutation(
+      queryClient,
+      auth.user()?.id,
+      isEditMode() ? "updateUser" : "createUser",
+    );
+    setNewPassword("");
+    setCreatedUserId("");
     setEditing(undefined);
     toast.notify("Pengguna tersimpan.");
   };
@@ -258,9 +306,6 @@ export function UsersPage() {
                     <tbody>
                       <For each={users()}>
                         {(user) => {
-                          const locked =
-                            auth.user()?.role === "ADMIN" &&
-                            user.role === "OWNER";
                           return (
                             <tr class="hover:bg-hover">
                               <Td>
@@ -268,9 +313,9 @@ export function UsersPage() {
                               </Td>
                               <Td class="font-mono text-xs">{user.username}</Td>
                               <Td>
-                                {user.email}
+                                {formatOptionalText(user.email)}
                                 <div class="text-xs text-ink-muted">
-                                  {user.phone}
+                                  {formatOptionalText(user.phone)}
                                 </div>
                               </Td>
                               <Td>
@@ -296,36 +341,33 @@ export function UsersPage() {
                                 <div class="flex justify-center gap-1">
                                   <Button
                                     size="sm"
-                                    disabled={locked}
                                     onClick={() => openEditor(user)}
                                   >
                                     Edit
                                   </Button>
-                                  <Show when={!locked}>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      aria-label={`Reset password ${user.name}`}
-                                      onClick={async () => {
-                                        try {
-                                          const password =
-                                            await repository.resetUserPassword(
-                                              user.id,
-                                            );
-                                          setTemporaryPassword(password);
-                                        } catch (caught) {
-                                          toast.notify(
-                                            caught instanceof Error
-                                              ? caught.message
-                                              : "Password gagal direset.",
-                                            "danger",
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={`Reset password ${user.name}`}
+                                    onClick={async () => {
+                                      try {
+                                        const password =
+                                          await repository.resetUserPassword(
+                                            user.id,
                                           );
-                                        }
-                                      }}
-                                    >
-                                      <KeyRound size={14} />
-                                    </Button>
-                                  </Show>
+                                        setTemporaryPassword(password);
+                                      } catch (caught) {
+                                        toast.notify(
+                                          caught instanceof Error
+                                            ? caught.message
+                                            : "Password gagal direset.",
+                                          "danger",
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    <KeyRound size={14} />
+                                  </Button>
                                 </div>
                               </Td>
                             </tr>
@@ -343,13 +385,31 @@ export function UsersPage() {
         <Show when={editing() !== undefined}>
           <Modal
             open
-            onOpenChange={(open) => !open && setEditing(undefined)}
-            title={editing() ? "Edit Pengguna" : "Tambah Pengguna"}
+            onOpenChange={(open) => {
+              if (!open) {
+                setNewPassword("");
+                setCreatedUserId("");
+                setEditing(undefined);
+              }
+            }}
+            title={isEditMode() ? "Edit Pengguna" : "Tambah Pengguna"}
             description="Peran menentukan akses modul dan aksi."
             footer={
               <>
-                <Button onClick={() => setEditing(undefined)}>Batal</Button>
-                <Button variant="primary" onClick={() => void saveUser()}>
+                <Button
+                  onClick={() => {
+                    setNewPassword("");
+                    setCreatedUserId("");
+                    setEditing(undefined);
+                  }}
+                >
+                  Batal
+                </Button>
+                <Button
+                  variant="primary"
+                  loading={saving()}
+                  onClick={() => void saveUser()}
+                >
                   Simpan
                 </Button>
               </>
@@ -368,9 +428,18 @@ export function UsersPage() {
                 />
               </Field>
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Field label="Username" required>
+                <Field
+                  label="Username"
+                  required
+                  hint={
+                    !mockMode && isEditMode()
+                      ? "Username tidak dapat diubah lewat API."
+                      : undefined
+                  }
+                >
                   <Input
                     value={form().username}
+                    disabled={!mockMode && isEditMode()}
                     onInput={(event) =>
                       setForm((current) => ({
                         ...current,
@@ -394,10 +463,14 @@ export function UsersPage() {
                     </For>
                   </Select>
                 </Field>
-                <Field label="Email">
+                <Field
+                  label="Email"
+                  hint={mockMode ? undefined : "Email tidak disimpan server."}
+                >
                   <Input
                     type="email"
                     value={form().email}
+                    disabled={!mockMode}
                     onInput={(event) =>
                       setForm((current) => ({
                         ...current,
@@ -406,9 +479,13 @@ export function UsersPage() {
                     }
                   />
                 </Field>
-                <Field label="Telepon">
+                <Field
+                  label="Telepon"
+                  hint={mockMode ? undefined : "Telepon tidak disimpan server."}
+                >
                   <Input
                     value={form().phone}
+                    disabled={!mockMode}
                     onInput={(event) =>
                       setForm((current) => ({
                         ...current,
@@ -418,6 +495,18 @@ export function UsersPage() {
                   />
                 </Field>
               </div>
+              <Show when={!isEditMode() && !mockMode}>
+                <Field label="Password awal" required>
+                  <Input
+                    type="password"
+                    autocomplete="new-password"
+                    value={newPassword()}
+                    onInput={(event) =>
+                      setNewPassword(event.currentTarget.value)
+                    }
+                  />
+                </Field>
+              </Show>
               <Field label="Status">
                 <Select
                   value={form().active ? "active" : "inactive"}

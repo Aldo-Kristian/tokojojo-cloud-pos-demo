@@ -23,8 +23,16 @@ import { Plus } from "lucide-solid";
 import { createMemo, createSignal, For, Show } from "solid-js";
 
 import { useAuth } from "../../app/auth";
+import { can } from "../../app/permissions";
+import {
+  invalidateMutation,
+  isUnknownOutcome,
+  partialSaveId,
+} from "../../data/mutations";
+import { queryKeys } from "../../data/queryKeys";
 import { repository } from "../../data/repository";
 import type { Customer } from "../../data/types";
+import { moneyCompare } from "../../lib/decimal";
 import { formatRupiah } from "../../lib/format";
 
 export function CustomersPage() {
@@ -33,11 +41,14 @@ export function CustomersPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = createSignal("");
   const [editing, setEditing] = createSignal<Customer | null | undefined>();
+  const [createdId, setCreatedId] = createSignal("");
   const [saving, setSaving] = createSignal(false);
+  const isEditMode = () => Boolean(editing() || createdId());
 
   const customersQuery = createQuery(() => ({
-    queryKey: ["customers"],
+    queryKey: queryKeys.customers(auth.user()?.id),
     queryFn: () => repository.listCustomers(),
+    enabled: can(auth.user()?.role, "customers:read"),
   }));
 
   const customers = () => customersQuery.data ?? [];
@@ -65,6 +76,7 @@ export function CustomersPage() {
   });
 
   const openEditor = (customer: Customer | null) => {
+    setCreatedId(customer?.id ?? "");
     setForm({
       name: customer?.name ?? "",
       phone: customer?.phone ?? "",
@@ -85,17 +97,36 @@ export function CustomersPage() {
     try {
       const current = editing();
       await repository.saveCustomer({
-        id: current?.id ?? "",
+        id: current?.id ?? createdId(),
         name: values.name.trim(),
         phone: values.phone.trim(),
         address: values.address.trim(),
         notes: values.notes.trim(),
-        outstanding: current?.outstanding ?? 0,
+        outstanding: current ? current.outstanding : 0,
         active: values.active,
       });
-      await queryClient.invalidateQueries({ queryKey: ["customers"] });
+      await invalidateMutation(
+        queryClient,
+        auth.user()?.id,
+        current ? "updateCustomer" : "createCustomer",
+      );
       toast.notify("Pelanggan tersimpan.");
+      setCreatedId("");
       setEditing(undefined);
+    } catch (caught) {
+      const savedId = partialSaveId(caught);
+      if (savedId) setCreatedId(savedId);
+      if (isUnknownOutcome(caught) || savedId) {
+        await invalidateMutation(
+          queryClient,
+          auth.user()?.id,
+          editing() || savedId ? "updateCustomer" : "createCustomer",
+        );
+      }
+      toast.notify(
+        caught instanceof Error ? caught.message : "Pelanggan gagal disimpan.",
+        "danger",
+      );
     } finally {
       setSaving(false);
     }
@@ -186,7 +217,9 @@ export function CustomersPage() {
                           <Td align="right">
                             <b
                               class={
-                                customer.outstanding > 0 ? "text-danger" : ""
+                                moneyCompare(customer.outstanding, 0) > 0
+                                  ? "text-danger"
+                                  : ""
                               }
                             >
                               {formatRupiah(customer.outstanding)}
@@ -222,7 +255,7 @@ export function CustomersPage() {
         <Modal
           open
           onOpenChange={(open) => !open && setEditing(undefined)}
-          title={editing() ? "Edit Pelanggan" : "Tambah Pelanggan"}
+          title={isEditMode() ? "Edit Pelanggan" : "Tambah Pelanggan"}
           description="Pelanggan dipakai untuk penjualan hutang dan piutang."
           footer={
             <>
@@ -310,7 +343,7 @@ export function CustomersPage() {
                 <div class="flex items-center justify-between">
                   <span class="text-ink-secondary">Piutang berjalan</span>
                   <b class="text-danger">
-                    {formatRupiah(editing()?.outstanding ?? 0)}
+                    {editing() ? formatRupiah(editing()!.outstanding) : "—"}
                   </b>
                 </div>
                 <p class="mt-1 text-xs text-ink-muted">

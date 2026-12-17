@@ -17,10 +17,17 @@ import {
 import { createMemo, createSignal, For, Show } from "solid-js";
 
 import { useAuth } from "../../app/auth";
-import { canViewCost } from "../../app/rbac";
+import { can } from "../../app/permissions";
+import { queryKeys } from "../../data/queryKeys";
 import { repository } from "../../data/repository";
-import { baseUnitCost, stockStatus, totalStock } from "../../lib/calc";
-import { formatDate, formatRupiah } from "../../lib/format";
+import {
+  hasStoreStock,
+  hasWarehouseStock,
+  stockStatus,
+  totalStock,
+} from "../../lib/calc";
+import { quantityCompare } from "../../lib/decimal";
+import { formatDate, formatOptionalText } from "../../lib/format";
 
 type InventoryTab = "STOK" | "MUTASI";
 
@@ -38,22 +45,20 @@ const movementLabels: Record<string, string> = {
 
 export function InventoryPage() {
   const auth = useAuth();
-  const canSeeCost = () => {
-    const role = auth.user()?.role;
-    return role ? canViewCost(role) : false;
-  };
   const [tab, setTab] = createSignal<InventoryTab>("STOK");
   const [search, setSearch] = createSignal("");
   const [location, setLocation] = createSignal("SEMUA");
   const [type, setType] = createSignal("SEMUA");
 
   const productsQuery = createQuery(() => ({
-    queryKey: ["products"],
+    queryKey: queryKeys.products(auth.user()?.id),
     queryFn: () => repository.listProducts(),
+    enabled: can(auth.user()?.role, "stock:read"),
   }));
   const movementsQuery = createQuery(() => ({
-    queryKey: ["movements"],
+    queryKey: queryKeys.movements(auth.user()?.id),
     queryFn: () => repository.listMovements(),
+    enabled: can(auth.user()?.role, "stock:read"),
   }));
 
   const products = createMemo(() => {
@@ -66,8 +71,8 @@ export function InventoryPage() {
       const matchesLocation =
         location() === "SEMUA" ||
         (location() === "WH-BACK"
-          ? product.warehouseStock !== 0
-          : product.storeStock !== 0);
+          ? hasWarehouseStock(product)
+          : hasStoreStock(product));
       return matchesSearch && matchesLocation;
     });
   });
@@ -228,16 +233,18 @@ export function InventoryPage() {
                                 <Td
                                   align="right"
                                   class={
-                                    movement.quantity < 0
+                                    quantityCompare(movement.quantity, 0) < 0
                                       ? "font-bold text-danger"
                                       : "font-bold text-success"
                                   }
                                 >
-                                  {movement.quantity > 0 ? "+" : ""}
+                                  {quantityCompare(movement.quantity, 0) > 0
+                                    ? "+"
+                                    : ""}
                                   {movement.quantity}
                                 </Td>
                                 <Td class="font-mono text-xs">
-                                  {movement.reference}
+                                  {formatOptionalText(movement.reference)}
                                 </Td>
                                 <Td>{movement.createdBy}</Td>
                               </tr>
@@ -269,9 +276,6 @@ export function InventoryPage() {
                           <Th align="right">Total</Th>
                           <Th align="right">Minimum</Th>
                           <Th>Status</Th>
-                          <Show when={canSeeCost()}>
-                            <Th align="right">Nilai HPP</Th>
-                          </Show>
                         </tr>
                       </thead>
                       <tbody>
@@ -290,7 +294,9 @@ export function InventoryPage() {
                               <Td align="right">
                                 <b>{totalStock(product)}</b>
                               </Td>
-                              <Td align="right">{product.minStock}</Td>
+                              <Td align="right">
+                                {formatOptionalText(product.minStock)}
+                              </Td>
                               <Td>
                                 <Badge
                                   tone={
@@ -308,16 +314,6 @@ export function InventoryPage() {
                                       : "Aman"}
                                 </Badge>
                               </Td>
-                              <Show when={canSeeCost()}>
-                                <Td align="right">
-                                  {baseUnitCost(product) === null
-                                    ? "—"
-                                    : formatRupiah(
-                                        totalStock(product) *
-                                          baseUnitCost(product)!,
-                                      )}
-                                </Td>
-                              </Show>
                             </tr>
                           )}
                         </For>

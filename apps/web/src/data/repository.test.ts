@@ -678,11 +678,14 @@ describe("repository sales", () => {
       productBefore.units?.find(
         (unit) => unit.id === item.productUnitId || unit.name === item.unit,
       )?.conversionQty ?? 1;
-    const updated = await repository.returnSale(
-      sale.id,
-      [{ productId: item.productId, quantity: 1 }],
-      "Barang rusak",
-    );
+    await repository.createSaleReturn({
+      saleId: sale.id,
+      items: [{ saleItemId: item.id, qty: "1" }],
+      reason: "Barang rusak",
+    });
+    const updated = (await repository.listSales()).find(
+      (entry) => entry.id === sale.id,
+    )!;
 
     expect(updated.items[0]?.returned).toBe(1);
     expect(updated.status).toBe("PARTIAL_RETURN");
@@ -710,11 +713,11 @@ describe("repository sales", () => {
     const item = sale.items[0]!;
 
     await expect(
-      repository.returnSale(
-        sale.id,
-        [{ productId: item.productId, quantity: item.quantity + 1 }],
-        "Rusak",
-      ),
+      repository.createSaleReturn({
+        saleId: sale.id,
+        items: [{ saleItemId: item.id, qty: String(item.quantity + 1) }],
+        reason: "Rusak",
+      }),
     ).rejects.toThrow("melebihi jumlah yang tersisa");
   });
 
@@ -748,7 +751,8 @@ describe("repository sales", () => {
 
   it("rejects voiding a paid sale", async () => {
     const sale = (await repository.listSales()).find(
-      (item) => item.status === "COMPLETED" && item.paid > 0,
+      (item) =>
+        item.status === "COMPLETED" && item.paid !== null && item.paid > 0,
     )!;
 
     await expect(repository.voidSale(sale.id, "Ulang")).rejects.toThrow(

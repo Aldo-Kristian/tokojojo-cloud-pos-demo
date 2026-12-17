@@ -30,7 +30,10 @@ import {
 } from "solid-js";
 
 import { useAuth } from "../../app/auth";
+import { can } from "../../app/permissions";
 import { canViewCost } from "../../app/rbac";
+import { invalidateMutation } from "../../data/mutations";
+import { queryKeys } from "../../data/queryKeys";
 import { repository } from "../../data/repository";
 import type { Product } from "../../data/types";
 import {
@@ -42,6 +45,10 @@ import {
 } from "../../lib/calc";
 import { formatRupiah } from "../../lib/format";
 import { downloadCsv, productsToCsv } from "./productCsv";
+import {
+  matchesLocationFilter,
+  type ProductLocationFilter,
+} from "./productFilters";
 import { ProductFormModal } from "./ProductFormModal";
 
 const statusLabel = {
@@ -61,10 +68,15 @@ export function ProductsPage() {
   const [search, setSearch] = createSignal(queryParam());
   const [category, setCategory] = createSignal("Semua");
   const [status, setStatus] = createSignal("SEMUA");
-  const [locationFilter, setLocationFilter] = createSignal("SEMUA");
+  const [locationFilter, setLocationFilter] =
+    createSignal<ProductLocationFilter>("SEMUA");
   const [page, setPage] = createSignal(1);
   const [showArchived, setShowArchived] = createSignal(false);
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
+  const [archiving, setArchiving] = createSignal(false);
+  const [restoring, setRestoring] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
   const [selected, setSelected] = createSignal<string[]>([]);
   const [editing, setEditing] = createSignal<{
     product: Product | null;
@@ -78,8 +90,14 @@ export function ProductsPage() {
   );
 
   const productsQuery = createQuery(() => ({
-    queryKey: ["products"],
+    queryKey: queryKeys.products(auth.user()?.id),
     queryFn: () => repository.listProducts(),
+    enabled: can(auth.user()?.role, "catalog:read"),
+  }));
+  const categoriesQuery = createQuery(() => ({
+    queryKey: queryKeys.categories(auth.user()?.id),
+    queryFn: () => repository.listCategories(),
+    enabled: can(auth.user()?.role, "catalog:read"),
   }));
 
   const products = () => productsQuery.data ?? [];
@@ -89,7 +107,10 @@ export function ProductsPage() {
     products().filter((product) => !product.active).length;
   const categories = createMemo(() => [
     "Semua",
-    ...new Set(products().map((product) => product.category)),
+    ...new Set([
+      ...(categoriesQuery.data ?? []),
+      ...products().map((product) => product.category),
+    ]),
   ]);
   const canEdit = () =>
     auth.user()?.role === "OWNER" || auth.user()?.role === "ADMIN";
@@ -111,10 +132,7 @@ export function ProductsPage() {
         category() === "Semua" || product.category === category();
       const matchesStatus =
         status() === "SEMUA" || stockStatus(product) === status();
-      const matchesLocation =
-        locationFilter() === "SEMUA" ||
-        (locationFilter() === "GUDANG" && product.warehouseStock > 0) ||
-        (locationFilter() === "TOKO" && product.storeStock > 0);
+      const matchesLocation = matchesLocationFilter(product, locationFilter());
       const matchesArchive = product.active || showArchived();
       return (
         matchesSearch &&
@@ -123,6 +141,18 @@ export function ProductsPage() {
         matchesLocation &&
         matchesArchive
       );
+    });
+  });
+
+  createEffect(() => {
+    const activeIds = new Set(
+      products()
+        .filter((product) => product.active)
+        .map((product) => product.id),
+    );
+    setSelected((current) => {
+      const next = current.filter((id) => activeIds.has(id));
+      return next.length === current.length ? current : next;
     });
   });
 
@@ -168,20 +198,82 @@ export function ProductsPage() {
   };
 
   const archiveSelected = async () => {
-    if (selected().length === 0) return;
-    await Promise.all(
-      selected().map((id) => repository.setProductActive(id, false)),
+    if (archiving()) return;
+    const activeIds = new Set(
+      products()
+        .filter((product) => product.active)
+        .map((product) => product.id),
     );
-    setSelected([]);
-    setArchiveConfirm(false);
-    await queryClient.invalidateQueries({ queryKey: ["products"] });
-    toast.notify("Produk terpilih diarsipkan.", "warning");
+    const ids = selected().filter((id) => activeIds.has(id));
+    if (ids.length === 0) {
+      setArchiveConfirm(false);
+      return;
+    }
+    setArchiving(true);
+    try {
+      const results = await Promise.allSettled(
+        ids.map((id) => repository.setProductActive(id, false)),
+      );
+      const failedIds = ids.filter(
+        (_, index) => results[index]?.status === "rejected",
+      );
+      const succeeded = ids.length - failedIds.length;
+      await invalidateMutation(
+        queryClient,
+        auth.user()?.id,
+        "setProductActive",
+      );
+      setArchiveConfirm(false);
+      if (failedIds.length === 0) {
+        setSelected([]);
+        toast.notify("Produk terpilih diarsipkan.", "warning");
+        return;
+      }
+      const failedNames = products()
+        .filter((product) => failedIds.includes(product.id))
+        .map((product) => product.name);
+      setSelected(failedIds);
+      toast.notify(
+        succeeded > 0
+          ? `${succeeded} produk diarsipkan; ${failedIds.length} gagal: ${failedNames.join(", ") || `${failedIds.length} produk`}.`
+          : `Gagal mengarsipkan ${failedIds.length} produk: ${failedNames.join(", ") || `${failedIds.length} produk`}.`,
+        succeeded > 0 ? "warning" : "danger",
+      );
+    } finally {
+      setArchiving(false);
+    }
   };
 
   const restoreProduct = async (id: string) => {
-    await repository.setProductActive(id, true);
-    await queryClient.invalidateQueries({ queryKey: ["products"] });
-    toast.notify("Produk dipulihkan.");
+    if (restoring().has(id)) return;
+    setRestoring((current) => new Set(current).add(id));
+    try {
+      await repository.setProductActive(id, true);
+      await invalidateMutation(
+        queryClient,
+        auth.user()?.id,
+        "setProductActive",
+      );
+      toast.notify("Produk dipulihkan.");
+    } catch (caught) {
+      await invalidateMutation(
+        queryClient,
+        auth.user()?.id,
+        "setProductActive",
+      );
+      toast.notify(
+        caught instanceof Error
+          ? `Gagal memulihkan produk: ${caught.message}`
+          : "Gagal memulihkan produk.",
+        "danger",
+      );
+    } finally {
+      setRestoring((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+    }
   };
 
   return (
@@ -268,7 +360,9 @@ export function ProductsPage() {
                 aria-label="Lokasi"
                 value={locationFilter()}
                 onChange={(event) => {
-                  setLocationFilter(event.currentTarget.value);
+                  setLocationFilter(
+                    event.currentTarget.value as ProductLocationFilter,
+                  );
                   setPage(1);
                 }}
               >
@@ -298,6 +392,7 @@ export function ProductsPage() {
                 size="sm"
                 variant="soft-danger"
                 class="ml-auto"
+                disabled={archiving()}
                 onClick={() => setArchiveConfirm(true)}
               >
                 Arsipkan
@@ -446,6 +541,8 @@ export function ProductsPage() {
                               <Button
                                 size="sm"
                                 variant="secondary"
+                                loading={restoring().has(product.id)}
+                                disabled={restoring().has(product.id)}
                                 onClick={() => void restoreProduct(product.id)}
                               >
                                 Pulihkan
@@ -479,6 +576,8 @@ export function ProductsPage() {
             <Button onClick={() => setArchiveConfirm(false)}>Batal</Button>
             <Button
               variant="soft-danger"
+              loading={archiving()}
+              disabled={archiving()}
               onClick={() => void archiveSelected()}
             >
               Arsipkan
@@ -496,11 +595,16 @@ export function ProductsPage() {
         {(entry) => (
           <ProductFormModal
             product={entry().product}
+            categories={categories().filter((name) => name !== "Semua")}
             canEdit={canEdit()}
             canViewCost={canSeeCost()}
             onClose={() => setEditing(null)}
             onSaved={() => {
-              void queryClient.invalidateQueries({ queryKey: ["products"] });
+              void invalidateMutation(
+                queryClient,
+                auth.user()?.id,
+                "updateProduct",
+              );
             }}
           />
         )}

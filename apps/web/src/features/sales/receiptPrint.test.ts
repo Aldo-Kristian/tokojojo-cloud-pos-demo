@@ -15,6 +15,7 @@ const sale: Sale = {
   paid: 147000,
   items: [
     {
+      id: "sale-item-receipt",
       productId: "PRD-001",
       name: "Beras <Premium>",
       unit: "Karung",
@@ -23,6 +24,9 @@ const sale: Sale = {
       cost: 64200,
       discount: 0,
       returned: 0,
+      subtotal: 147000,
+      remainingSubtotal: 147000,
+      remainingQuantity: 2,
     },
   ],
 };
@@ -38,17 +42,30 @@ describe("buildReceiptHtml", () => {
     expect(html).toContain("147.000");
   });
 
-  it("nets returned quantities and shows per-unit discounts", () => {
+  it("shows gross lines and a returns summary", () => {
     const returned: Sale = {
       ...sale,
       status: "PARTIAL_RETURN",
-      items: [{ ...sale.items[0]!, returned: 1, discount: 500 }],
+      netTotal: 74000,
+      totalRefund: 73000,
+      items: [
+        {
+          ...sale.items[0]!,
+          returned: 1,
+          discount: 500,
+          remainingSubtotal: 73000,
+          remainingQuantity: 1,
+        },
+      ],
     };
     const html = buildReceiptHtml(returned, "TOKO JOJO");
 
-    expect(html).toContain("1 × Karung");
+    expect(html).toContain("2 × Karung");
     expect(html).toContain("Diskon");
-    expect(html).toContain("73.000");
+    expect(html).toContain("147.000");
+    expect(html).toContain("Retur");
+    expect(html).toContain("Total bersih");
+    expect(html).toContain("74.000");
   });
 
   it("stamps a voided receipt", () => {
