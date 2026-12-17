@@ -93,6 +93,8 @@ export function testBootstrap(
   return {
     deviceName: "POS-01",
     deviceStatus: "ACTIVE",
+    enrollmentResetAvailable: false,
+    enrollmentReconcileRequired: false,
     session: null,
     auth: testAuth(),
     users: [],
@@ -286,6 +288,7 @@ export function createFakeIpc(): FakeIpc {
     logout: () => undefined,
     change_pin: () => undefined,
     pos_users: () => [],
+    reset_local_enrollment: () => "/tmp/enrollment-quarantine",
   };
 
   return {

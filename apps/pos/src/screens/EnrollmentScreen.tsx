@@ -1,4 +1,4 @@
-import { Badge, type BadgeTone, Button, Input } from "@tokojojo/ui";
+import { Badge, type BadgeTone, Button, Input, Modal } from "@tokojojo/ui";
 import {
   ArrowRight,
   CircleX,
@@ -58,6 +58,10 @@ export function EnrollmentScreen() {
   const [confirmPin, setConfirmPin] = createSignal("");
   const [formError, setFormError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = createSignal(false);
+  const [resetNotice, setResetNotice] = createSignal<string | null>(null);
+  const [resetError, setResetError] = createSignal<string | null>(null);
+  const [resetBusy, setResetBusy] = createSignal(false);
 
   const status = () => pos.state.device().status;
   const pendingWithoutStatus = () =>
@@ -67,6 +71,7 @@ export function EnrollmentScreen() {
   const meta = () =>
     effectiveStatus() ? statusMeta[effectiveStatus()!] : null;
   const notEnrolled = () => status() === null && !pendingWithoutStatus();
+  const reconcileRequired = () => pos.state.enrollmentReconcileRequired();
   const displayDeviceName = () =>
     pos.state.device().name ?? (deviceName().trim() || "Belum terdaftar");
   const canProceedToPin = () =>
@@ -81,6 +86,7 @@ export function EnrollmentScreen() {
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (busy() || resetBusy()) return;
     setFormError(null);
 
     if (!adminUsername().trim() || !adminPassword()) {
@@ -112,7 +118,36 @@ export function EnrollmentScreen() {
       setAdminPassword("");
       setPin("");
       setConfirmPin("");
+      setResetNotice(null);
     }
+  };
+
+  const openResetConfirm = () => {
+    if (busy() || resetBusy()) return;
+    setResetError(null);
+    setResetConfirmOpen(true);
+  };
+
+  const closeResetConfirm = () => {
+    if (resetBusy()) return;
+    setResetError(null);
+    setResetConfirmOpen(false);
+  };
+
+  const confirmReset = async () => {
+    if (resetBusy() || busy()) return;
+    setResetError(null);
+    setResetBusy(true);
+    const quarantineDir = await pos.actions.resetLocalEnrollment();
+    setResetBusy(false);
+    if (!quarantineDir) {
+      setResetError(pos.state.error() ?? "Reset local enrollment gagal.");
+      return;
+    }
+    setResetConfirmOpen(false);
+    setResetNotice(
+      `Data lokal dipindahkan ke karantina: ${quarantineDir}. Jika server sempat membuat perangkat pending, minta admin revoke perangkat tersebut sebelum mendaftar ulang.`,
+    );
   };
 
   return (
@@ -171,6 +206,21 @@ export function EnrollmentScreen() {
           </Show>
 
           <Show when={notEnrolled()}>
+            <Show when={reconcileRequired()}>
+              <div
+                role="alert"
+                class="mt-4 rounded-[8px] border border-warning/20 bg-warning-soft px-3 py-3"
+              >
+                <p class="text-sm font-bold text-ink">
+                  Hasil enrollment sebelumnya belum pasti.
+                </p>
+                <p class="mt-1 text-sm leading-relaxed text-ink-secondary">
+                  Perangkat PENDING mungkin sudah dibuat di server. Minta admin
+                  memeriksa dan revoke perangkat tersebut sebelum mendaftar
+                  ulang dengan PIN baru.
+                </p>
+              </div>
+            </Show>
             <form class="mt-4 space-y-2.5" onSubmit={submit}>
               <div>
                 <label
@@ -293,12 +343,43 @@ export function EnrollmentScreen() {
                 variant="primary"
                 size="lg"
                 type="submit"
-                disabled={busy()}
+                disabled={busy() || resetBusy()}
                 full
               >
                 {busy() ? "Mendaftarkan…" : "Daftarkan perangkat"}
               </Button>
             </form>
+
+            <Show when={pos.state.enrollmentResetAvailable()}>
+              <div class="mt-4 rounded-[8px] border border-line bg-subtle px-3 py-3">
+                <p class="text-sm font-bold text-ink">
+                  Data enrollment lama yang belum lengkap terdeteksi.
+                </p>
+                <p class="mt-1 text-sm leading-relaxed text-ink-secondary">
+                  Gunakan PIN yang sama dengan percobaan sebelumnya untuk
+                  melanjutkan. Jika PIN sudah tidak tersedia, reset local
+                  enrollment akan memindahkan data lokal ke karantina tanpa
+                  menghapusnya.
+                </p>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  class="mt-3"
+                  disabled={busy() || resetBusy()}
+                  onClick={openResetConfirm}
+                >
+                  Reset local enrollment
+                </Button>
+              </div>
+            </Show>
+
+            <Show when={resetNotice()}>
+              {(notice) => (
+                <p class="mt-3 rounded-[6px] border border-line bg-subtle px-3 py-2 text-sm font-semibold text-ink-secondary">
+                  {notice()}
+                </p>
+              )}
+            </Show>
           </Show>
 
           <Show when={!notEnrolled()}>
@@ -351,6 +432,57 @@ export function EnrollmentScreen() {
           />
         </div>
       </div>
+
+      <Modal
+        open={resetConfirmOpen()}
+        onOpenChange={(open) => {
+          if (!open) closeResetConfirm();
+        }}
+        title="Reset local enrollment?"
+        description="Tindakan ini tidak dapat dibatalkan dari aplikasi."
+        size="sm"
+        footer={
+          <>
+            <Button
+              size="lg"
+              disabled={resetBusy()}
+              onClick={closeResetConfirm}
+            >
+              Batal
+            </Button>
+            <Button
+              variant="danger"
+              size="lg"
+              disabled={resetBusy() || busy()}
+              data-action="confirm-reset-local-enrollment"
+              onClick={() => void confirmReset()}
+            >
+              {resetBusy() ? "Memindahkan…" : "Reset local enrollment"}
+            </Button>
+          </>
+        }
+      >
+        <div class="space-y-2 text-sm text-ink-secondary">
+          <Show when={resetError()}>
+            <p
+              role="alert"
+              class="rounded-[6px] border border-danger/20 bg-danger-soft px-3 py-2 text-sm font-semibold text-danger"
+            >
+              {resetError()}
+            </p>
+          </Show>
+          <p>
+            Database lokal, WAL/SHM, dan <code>db-meta.json</code> dari
+            percobaan enrollment sebelumnya akan dipindahkan ke folder karantina
+            bertimestamp, bukan dihapus.
+          </p>
+          <p>
+            Setelah itu Anda dapat mendaftar ulang dengan PIN baru. Jika
+            percobaan sebelumnya sempat membuat perangkat PENDING di server,
+            admin mungkin perlu revoke device pending tersebut terlebih dahulu.
+          </p>
+        </div>
+      </Modal>
     </div>
   );
 }

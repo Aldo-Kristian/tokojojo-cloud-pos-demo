@@ -283,6 +283,10 @@ export function createPosStore(options: CreatePosStoreOptions = {}) {
   const [connection, setConnectionSignal] =
     createSignal<SyncSnapshot["connection"]>("LOCKED");
   const [posState, setPosState] = createSignal<PosStateView>("BOOT");
+  const [enrollmentResetAvailable, setEnrollmentResetAvailable] =
+    createSignal(false);
+  const [enrollmentReconcileRequired, setEnrollmentReconcileRequired] =
+    createSignal(false);
   const [stateReason, setStateReason] = createSignal<string | null>(null);
   const [authUnlocked, setAuthUnlocked] = createSignal(false);
   const [session, setSession] = createSignal<UserSession | null>(null);
@@ -434,6 +438,8 @@ export function createPosStore(options: CreatePosStoreOptions = {}) {
       setUsers(mappedUsers);
       setShift(mappedShift);
       setPosState(bootstrap.state.posState);
+      setEnrollmentResetAvailable(bootstrap.enrollmentResetAvailable);
+      setEnrollmentReconcileRequired(bootstrap.enrollmentReconcileRequired);
       setStateReason(bootstrap.state.reason);
       setSupportPhone(bootstrap.supportPhone);
       setSupportQr(bootstrap.supportQr);
@@ -758,9 +764,31 @@ export function createPosStore(options: CreatePosStoreOptions = {}) {
       await refresh();
       return outcome;
     } catch (cause) {
+      await refresh();
       fail(cause);
       return null;
     }
+  };
+
+  const resetLocalEnrollment = async (): Promise<string | null> => {
+    let quarantineDir: string;
+    try {
+      quarantineDir = await ipc.invoke("reset_local_enrollment");
+    } catch (cause) {
+      fail(cause);
+      return null;
+    }
+
+    // The files are already quarantined. Clear the local flag immediately so a
+    // failed bootstrap refresh cannot leave reset enabled for a second attempt.
+    setEnrollmentResetAvailable(false);
+    try {
+      await refresh();
+    } catch (cause) {
+      // A refresh failure must not hide the successful quarantine result.
+      fail(cause);
+    }
+    return quarantineDir;
   };
 
   const login = async (
@@ -1792,6 +1820,8 @@ export function createPosStore(options: CreatePosStoreOptions = {}) {
       deviceStatus,
       connection,
       posState,
+      enrollmentResetAvailable,
+      enrollmentReconcileRequired,
       stateReason,
       authUnlocked,
       session,
@@ -1834,6 +1864,7 @@ export function createPosStore(options: CreatePosStoreOptions = {}) {
       start,
       refresh,
       enroll,
+      resetLocalEnrollment,
       login,
       unlock,
       lock,
