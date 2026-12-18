@@ -5,7 +5,6 @@ import {
   dailySalesSeries,
   type DateRange,
   inventoryValue,
-  lowStockProducts,
   productUnits,
   recordsCashRefund,
   recordsInRange,
@@ -76,6 +75,15 @@ const delay = (milliseconds = 180) =>
   });
 
 const clone = <Value>(value: Value): Value => structuredClone(value);
+
+function balanceStatus(
+  qty: number,
+  minQty: number | null,
+): "AMAN" | "MENIPIS" | "HABIS" {
+  if (quantityCompare(qty, 0) <= 0) return "HABIS";
+  if (minQty !== null && quantityCompare(qty, minQty) <= 0) return "MENIPIS";
+  return "AMAN";
+}
 
 function transferBaseQty(product: Product, item: TransferItem): number {
   const unit = item.productUnitId
@@ -1438,43 +1446,42 @@ const mockRepository = {
       (sale) => sale.status !== "VOIDED",
     );
     const kpis = salesKpis(rangeSales);
-    const active = localProducts.filter((product) => product.active);
-    const lowStock: DashboardData["lowStock"] = lowStockProducts(
-      active,
-    ).flatMap((product) => {
-      const balances: Array<{
-        location: LocationCode;
-        qty: number;
-        minQty: number | null;
-      }> = [
-        {
-          location: "WH-BACK",
-          qty: product.warehouseStock,
-          minQty: product.minStock,
-        },
-        {
-          location: "STORE-FRONT",
-          qty: product.storeStock,
-          minQty: product.minStoreStock,
-        },
-      ];
-      return balances
-        .filter(
-          (balance) =>
-            quantityCompare(balance.qty, 0) <= 0 ||
-            (balance.minQty !== null &&
-              quantityCompare(balance.qty, balance.minQty) <= 0),
-        )
-        .map((balance) => ({
-          productId: product.id,
-          productName: product.name,
-          sku: product.sku,
-          location: balance.location,
-          qty: balance.qty,
-          minQty: balance.minQty,
-          status: quantityCompare(balance.qty, 0) <= 0 ? "HABIS" : "MENIPIS",
+    const stockBalances: DashboardData["lowStock"] = localProducts.flatMap(
+      (product) => {
+        const balances: Array<{
+          productId: string;
+          productName: string;
+          sku: string;
+          location: LocationCode;
+          qty: number;
+          minQty: number | null;
+        }> = [
+          {
+            productId: product.id,
+            productName: product.name,
+            sku: product.sku,
+            location: "WH-BACK",
+            qty: product.warehouseStock,
+            minQty: product.minStock,
+          },
+          {
+            productId: product.id,
+            productName: product.name,
+            sku: product.sku,
+            location: "STORE-FRONT",
+            qty: product.storeStock,
+            minQty: product.minStoreStock,
+          },
+        ];
+        return balances.map((balance) => ({
+          ...balance,
+          status: balanceStatus(balance.qty, balance.minQty),
         }));
-    });
+      },
+    );
+    const lowStock = stockBalances.filter(
+      (balance) => balance.status !== "AMAN",
+    );
     const series = dailySalesSeries(localSales, range);
     const countByDate = new Map<string, number>();
 
@@ -1500,11 +1507,11 @@ const mockRepository = {
       ),
       lowStock: clone(lowStock),
       stockStatus: {
-        aman: active.filter((product) => stockStatus(product) === "AMAN")
+        aman: stockBalances.filter((balance) => balance.status === "AMAN")
           .length,
-        menipis: active.filter((product) => stockStatus(product) === "MENIPIS")
+        menipis: stockBalances.filter((balance) => balance.status === "MENIPIS")
           .length,
-        habis: active.filter((product) => stockStatus(product) === "HABIS")
+        habis: stockBalances.filter((balance) => balance.status === "HABIS")
           .length,
       },
       recentSales: clone(
