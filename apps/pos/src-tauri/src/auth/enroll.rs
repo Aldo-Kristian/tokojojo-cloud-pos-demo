@@ -220,6 +220,18 @@ pub struct EnrollmentReset {
 }
 
 pub fn reset_incomplete_enrollment(data_dir: &Path) -> Result<EnrollmentReset, PosError> {
+    reset_incomplete_enrollment_with(data_dir, |from, to| fs::rename(from, to), sync_dir)
+}
+
+fn reset_incomplete_enrollment_with<R, S>(
+    data_dir: &Path,
+    rename: R,
+    mut sync: S,
+) -> Result<EnrollmentReset, PosError>
+where
+    R: FnMut(&Path, &Path) -> std::io::Result<()>,
+    S: FnMut(&Path) -> Result<(), PosError>,
+{
     if !enrollment_started_marker_path(data_dir).is_file() {
         return Err(PosError::new(
             ENROLLMENT_RESET_NOT_ALLOWED,
@@ -242,6 +254,7 @@ pub fn reset_incomplete_enrollment(data_dir: &Path) -> Result<EnrollmentReset, P
         entries.push(ENROLLMENT_STAGING_DIR_NAME);
     }
     let quarantine_root = data_dir.join(ENROLLMENT_QUARANTINE_DIR_NAME);
+    let quarantine_root_existed = quarantine_root.exists();
     fs::create_dir_all(&quarantine_root).map_err(|error| {
         PosError::new(
             STORAGE_FAILED,
@@ -251,11 +264,14 @@ pub fn reset_incomplete_enrollment(data_dir: &Path) -> Result<EnrollmentReset, P
             ),
         )
     })?;
+    if !quarantine_root_existed && let Some(parent) = quarantine_root.parent() {
+        sync(parent)?;
+    }
     let quarantine_dir = create_quarantine_dir(&quarantine_root)?;
-    move_reset_files_with(data_dir, &quarantine_dir, &entries, |from, to| {
-        fs::rename(from, to)
-    })?;
-    sync_dir(data_dir)?;
+    move_reset_files_with(data_dir, &quarantine_dir, &entries, rename)?;
+    sync(&quarantine_dir)?;
+    sync(&quarantine_root)?;
+    sync(data_dir)?;
     Ok(EnrollmentReset { quarantine_dir })
 }
 
@@ -2165,6 +2181,131 @@ mod tests {
                 "{name} must remain untouched"
             );
         }
+    }
+
+    #[test]
+    fn reset_syncs_quarantine_dirs_and_new_root_parent_in_order() {
+        let directory = TempDir::new().expect("temp dir");
+        let data_dir = directory.path();
+        std::fs::write(data_dir.join(ENROLLMENT_STARTED_FILE_NAME), b"started")
+            .expect("write started marker");
+        let mut synced: Vec<PathBuf> = Vec::new();
+
+        let reset = reset_incomplete_enrollment_with(
+            data_dir,
+            |from, to| std::fs::rename(from, to),
+            |dir| {
+                synced.push(dir.to_path_buf());
+                Ok(())
+            },
+        )
+        .expect("reset succeeds");
+
+        let quarantine_root = data_dir.join(ENROLLMENT_QUARANTINE_DIR_NAME);
+        assert_eq!(
+            synced,
+            vec![
+                data_dir.to_path_buf(),
+                reset.quarantine_dir.clone(),
+                quarantine_root.clone(),
+                data_dir.to_path_buf(),
+            ]
+        );
+        assert_eq!(
+            reset.quarantine_dir.parent(),
+            Some(quarantine_root.as_path())
+        );
+    }
+
+    #[test]
+    fn reset_syncs_existing_quarantine_root_without_parent_resync() {
+        let directory = TempDir::new().expect("temp dir");
+        let data_dir = directory.path();
+        std::fs::write(data_dir.join(ENROLLMENT_STARTED_FILE_NAME), b"started")
+            .expect("write started marker");
+        let quarantine_root = data_dir.join(ENROLLMENT_QUARANTINE_DIR_NAME);
+        std::fs::create_dir_all(&quarantine_root).expect("existing quarantine root");
+        let mut synced: Vec<PathBuf> = Vec::new();
+
+        let reset = reset_incomplete_enrollment_with(
+            data_dir,
+            |from, to| std::fs::rename(from, to),
+            |dir| {
+                synced.push(dir.to_path_buf());
+                Ok(())
+            },
+        )
+        .expect("reset succeeds");
+
+        assert_eq!(
+            synced,
+            vec![
+                reset.quarantine_dir.clone(),
+                quarantine_root,
+                data_dir.to_path_buf(),
+            ]
+        );
+    }
+
+    #[test]
+    fn reset_propagates_parent_and_quarantine_sync_errors() {
+        let directory = TempDir::new().expect("temp dir");
+        let data_dir = directory.path();
+        std::fs::write(data_dir.join(ENROLLMENT_STARTED_FILE_NAME), b"started")
+            .expect("write started marker");
+        let mut synced: Vec<PathBuf> = Vec::new();
+
+        let parent_error = reset_incomplete_enrollment_with(
+            data_dir,
+            |from, to| std::fs::rename(from, to),
+            |dir| {
+                synced.push(dir.to_path_buf());
+                Err(PosError::new(
+                    STORAGE_FAILED,
+                    "simulated parent sync failure",
+                ))
+            },
+        )
+        .expect_err("new quarantine root parent sync failure must propagate");
+        assert_eq!(parent_error.code, STORAGE_FAILED);
+        assert_eq!(parent_error.message, "simulated parent sync failure");
+        assert_eq!(synced, vec![data_dir.to_path_buf()]);
+        assert!(
+            data_dir.join(ENROLLMENT_STARTED_FILE_NAME).is_file(),
+            "files must not move when parent sync fails"
+        );
+
+        let directory = TempDir::new().expect("temp dir");
+        let data_dir = directory.path();
+        std::fs::write(data_dir.join(ENROLLMENT_STARTED_FILE_NAME), b"started")
+            .expect("write started marker");
+        let quarantine_root = data_dir.join(ENROLLMENT_QUARANTINE_DIR_NAME);
+        std::fs::create_dir_all(&quarantine_root).expect("existing quarantine root");
+        let mut synced: Vec<PathBuf> = Vec::new();
+        let mut calls = 0;
+
+        let root_error = reset_incomplete_enrollment_with(
+            data_dir,
+            |from, to| std::fs::rename(from, to),
+            |dir| {
+                synced.push(dir.to_path_buf());
+                calls += 1;
+                if calls == 2 {
+                    Err(PosError::new(
+                        STORAGE_FAILED,
+                        "simulated quarantine root sync failure",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect_err("quarantine root sync failure must propagate");
+        assert_eq!(root_error.code, STORAGE_FAILED);
+        assert_eq!(root_error.message, "simulated quarantine root sync failure");
+        assert_eq!(synced.len(), 2);
+        assert_eq!(synced[1], quarantine_root);
+        assert_eq!(synced.last(), Some(&quarantine_root));
     }
 
     #[test]
