@@ -10,7 +10,7 @@ import {
   useToast,
 } from "@tokojojo/ui";
 import { Plus, Trash2 } from "lucide-solid";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 
 import { isMockDataSource } from "../../app/dataSource";
 import {
@@ -55,6 +55,7 @@ export function ProductFormModal(props: {
   canViewCost: boolean;
   onClose: () => void;
   onSaved: () => void;
+  onManageCategories?: () => void;
 }) {
   const toast = useToast();
   const mockMode = isMockDataSource();
@@ -62,8 +63,9 @@ export function ProductFormModal(props: {
     const options = [...props.categories];
     const current = props.product?.category;
     if (current && !options.includes(current)) options.push(current);
-    return options.length > 0 ? options : ["Lainnya"];
+    return options;
   };
+  const noCategories = () => categoryOptions().length === 0;
   const [saving, setSaving] = createSignal(false);
   const [persistedId, setPersistedId] = createSignal(props.product?.id ?? "");
   const [requiresUnitReload, setRequiresUnitReload] = createSignal(false);
@@ -74,7 +76,7 @@ export function ProductFormModal(props: {
     name: props.product?.name ?? "",
     sku: props.product?.sku ?? "",
     barcode: props.product ? baseUnit(props.product).barcode : "",
-    category: props.product?.category ?? categoryOptions()[0]!,
+    category: props.product?.category ?? categoryOptions()[0] ?? "",
     brand: props.product?.brand ?? "",
     cost: props.product ? String(baseUnitCost(props.product) ?? "") : "",
     price: String(props.product ? baseUnitPrice(props.product) : 0),
@@ -156,6 +158,17 @@ export function ProductFormModal(props: {
     }
   };
 
+  createEffect(() => {
+    const options = categoryOptions();
+    if (options.length === 0) {
+      if (form().category) update("category", "");
+      return;
+    }
+    if (!options.includes(form().category)) {
+      update("category", options[0]!);
+    }
+  });
+
   const updateUnit = (
     index: number,
     key: keyof ProductUnit,
@@ -222,6 +235,13 @@ export function ProductFormModal(props: {
       };
     };
     if (saving()) return;
+    if (noCategories()) {
+      setErrors((current) => ({
+        ...current,
+        category: "Kategori produk wajib dipilih.",
+      }));
+      return;
+    }
     if (persistedId() && requiresUnitReload()) {
       toast.notify(
         "Satuan produk belum berhasil dimuat ulang. Klik Muat ulang sebelum menyimpan.",
@@ -296,6 +316,7 @@ export function ProductFormModal(props: {
             <Button
               variant="primary"
               loading={saving()}
+              disabled={noCategories()}
               onClick={() => void save()}
             >
               Simpan perubahan
@@ -313,18 +334,39 @@ export function ProductFormModal(props: {
               onInput={(event) => update("name", event.currentTarget.value)}
             />
           </Field>
-          <Field label="Kategori">
-            <Select
-              value={form().category}
-              disabled={readOnly}
-              onChange={(event) =>
-                update("category", event.currentTarget.value)
+          <Field label="Kategori" required error={errors().category}>
+            <Show
+              when={!noCategories()}
+              fallback={
+                <div class="flex flex-col items-start gap-2 rounded-[6px] border border-dashed border-line-control bg-subtle p-3">
+                  <p class="text-xs text-ink-secondary">
+                    Belum ada kategori produk. Tambahkan kategori terlebih
+                    dahulu sebelum menyimpan produk.
+                  </p>
+                  <Show when={!readOnly && props.onManageCategories}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => props.onManageCategories?.()}
+                    >
+                      Kelola kategori
+                    </Button>
+                  </Show>
+                </div>
               }
             >
-              <For each={categoryOptions()}>
-                {(item) => <option>{item}</option>}
-              </For>
-            </Select>
+              <Select
+                value={form().category}
+                disabled={readOnly}
+                onChange={(event) =>
+                  update("category", event.currentTarget.value)
+                }
+              >
+                <For each={categoryOptions()}>
+                  {(item) => <option>{item}</option>}
+                </For>
+              </Select>
+            </Show>
           </Field>
           <Field
             label="SKU"

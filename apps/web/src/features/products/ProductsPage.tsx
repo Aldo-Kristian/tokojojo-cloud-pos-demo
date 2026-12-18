@@ -44,6 +44,7 @@ import {
   stockStatus,
 } from "../../lib/calc";
 import { formatRupiah } from "../../lib/format";
+import { CategoryManagerModal } from "./CategoryManagerModal";
 import { downloadCsv, productsToCsv } from "./productCsv";
 import {
   matchesLocationFilter,
@@ -66,7 +67,7 @@ export function ProductsPage() {
     typeof location.query.q === "string" ? location.query.q : "";
 
   const [search, setSearch] = createSignal(queryParam());
-  const [category, setCategory] = createSignal("Semua");
+  const [category, setCategory] = createSignal("");
   const [status, setStatus] = createSignal("SEMUA");
   const [locationFilter, setLocationFilter] =
     createSignal<ProductLocationFilter>("SEMUA");
@@ -81,6 +82,7 @@ export function ProductsPage() {
   const [editing, setEditing] = createSignal<{
     product: Product | null;
   } | null>(null);
+  const [categoryManagerOpen, setCategoryManagerOpen] = createSignal(false);
 
   createEffect(
     on(queryParam, (value) => {
@@ -106,12 +108,17 @@ export function ProductsPage() {
   const archivedCount = () =>
     products().filter((product) => !product.active).length;
   const categories = createMemo(() => [
-    "Semua",
     ...new Set([
       ...(categoriesQuery.data ?? []),
       ...products().map((product) => product.category),
     ]),
   ]);
+  createEffect(() => {
+    if (category() && !categories().includes(category())) {
+      setCategory("");
+      setPage(1);
+    }
+  });
   const canEdit = () =>
     auth.user()?.role === "OWNER" || auth.user()?.role === "ADMIN";
   const canSeeCost = () => {
@@ -129,7 +136,7 @@ export function ProductsPage() {
         product.barcode.includes(needle) ||
         productUnits(product).some((unit) => unit.barcode.includes(needle));
       const matchesCategory =
-        category() === "Semua" || product.category === category();
+        category() === "" || product.category === category();
       const matchesStatus =
         status() === "SEMUA" || stockStatus(product) === status();
       const matchesLocation = matchesLocationFilter(product, locationFilter());
@@ -182,7 +189,7 @@ export function ProductsPage() {
 
   const reset = () => {
     setSearch("");
-    setCategory("Semua");
+    setCategory("");
     setStatus("SEMUA");
     setLocationFilter("SEMUA");
     setShowArchived(false);
@@ -292,6 +299,13 @@ export function ProductsPage() {
             <Show when={canEdit()}>
               <Button
                 size="sm"
+                variant="secondary"
+                onClick={() => setCategoryManagerOpen(true)}
+              >
+                Kelola Kategori
+              </Button>
+              <Button
+                size="sm"
                 variant="primary"
                 onClick={() => setEditing({ product: null })}
               >
@@ -329,8 +343,9 @@ export function ProductsPage() {
                   setPage(1);
                 }}
               >
+                <option value="">Semua</option>
                 <For each={categories()}>
-                  {(item) => <option>{item}</option>}
+                  {(item) => <option value={item}>{item}</option>}
                 </For>
               </Select>
             </div>
@@ -595,10 +610,14 @@ export function ProductsPage() {
         {(entry) => (
           <ProductFormModal
             product={entry().product}
-            categories={categories().filter((name) => name !== "Semua")}
+            categories={categories()}
             canEdit={canEdit()}
             canViewCost={canSeeCost()}
             onClose={() => setEditing(null)}
+            onManageCategories={() => {
+              setEditing(null);
+              setCategoryManagerOpen(true);
+            }}
             onSaved={() => {
               const savedProduct = editing()?.product;
               void invalidateMutation(
@@ -610,6 +629,12 @@ export function ProductsPage() {
           />
         )}
       </Show>
+
+      <CategoryManagerModal
+        open={categoryManagerOpen()}
+        categories={categories()}
+        onClose={() => setCategoryManagerOpen(false)}
+      />
     </>
   );
 }
