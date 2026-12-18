@@ -56,6 +56,147 @@ describe("mock dashboard stock balances", () => {
     );
   });
 
+  it("removes an unreferenced omitted unit when updating a product", async () => {
+    const repo = await freshMockRepository();
+    const [first] = await repo.listProducts();
+    const created = await repo.saveProduct({
+      ...first!,
+      id: "",
+      sku: "MOCK-UNIT-DELETE",
+      barcode: "2999000000001",
+      name: "Mock Unit Delete",
+      unit: "Pcs",
+      units: [
+        {
+          id: "PU-NEW-BASE",
+          name: "Pcs",
+          conversionQty: 1,
+          sellingPrice: 1000,
+          barcode: "2999000000001",
+          isBase: true,
+        },
+        {
+          id: "PU-NEW-EXTRA",
+          name: "Dus",
+          conversionQty: 12,
+          sellingPrice: 12000,
+          barcode: "2999000000002",
+          isBase: false,
+        },
+      ],
+    });
+    expect(created.units).toHaveLength(2);
+    const base = created.units!.find((unit) => unit.conversionQty === 1)!;
+    const extra = created.units!.find((unit) => unit.conversionQty !== 1)!;
+
+    const saved = await repo.saveProduct({ ...created, units: [base] });
+
+    expect(saved.units).toHaveLength(1);
+    expect(saved.units?.[0]?.id).toBe(base.id);
+    const reloaded = (await repo.listProducts()).find(
+      (product) => product.id === created.id,
+    );
+    expect(reloaded?.units?.some((unit) => unit.id === extra.id)).toBe(false);
+  });
+
+  it("rejects removing a referenced unit in mock mode", async () => {
+    const repo = await freshMockRepository();
+    const [products, transfers, purchases, sales] = await Promise.all([
+      repo.listProducts(),
+      repo.listTransfers(),
+      repo.listPurchases(),
+      repo.listSales(),
+    ]);
+    const productsById = new Map(
+      products.map((product) => [product.id, product]),
+    );
+    const referenced = new Set<string>();
+    const addReference = (
+      productId: string,
+      productUnitId: string | undefined,
+      unitName: string | undefined,
+    ) => {
+      if (productUnitId) {
+        referenced.add(productUnitId);
+        return;
+      }
+      const unit = productsById
+        .get(productId)
+        ?.units?.find((entry) => entry.name === unitName);
+      if (unit) referenced.add(unit.id);
+    };
+    for (const transfer of transfers) {
+      for (const item of transfer.items ?? []) {
+        addReference(item.productId, item.productUnitId, item.unit);
+      }
+    }
+    for (const purchase of purchases) {
+      for (const item of purchase.items ?? []) {
+        addReference(item.productId, item.productUnitId, item.unitName);
+      }
+    }
+    for (const sale of sales) {
+      for (const item of sale.items) {
+        addReference(item.productId, item.productUnitId, item.unit);
+      }
+    }
+    const target = products.find((product) => {
+      const units = product.units ?? [];
+      return (
+        units.some((unit) => referenced.has(unit.id)) &&
+        units.some(
+          (unit) => unit.conversionQty === 1 && !referenced.has(unit.id),
+        )
+      );
+    });
+    expect(target).toBeDefined();
+    const removable = target!.units!.find((unit) => referenced.has(unit.id))!;
+
+    await expect(
+      repo.saveProduct({
+        ...target!,
+        units: target!.units!.filter((unit) => unit.id !== removable.id),
+      }),
+    ).rejects.toThrow("Unit produk sudah dipakai transaksi");
+    const reloaded = (await repo.listProducts()).find(
+      (product) => product.id === target!.id,
+    );
+    expect(reloaded?.units?.some((unit) => unit.id === removable.id)).toBe(
+      true,
+    );
+  });
+
+  it("rejects removing a unit referenced by a mock purchase", async () => {
+    const repo = await freshMockRepository();
+    const product = (await repo.listProducts()).find(
+      (entry) => (entry.units?.length ?? 0) > 1,
+    )!;
+    const unitToKeep = product.units!.find((unit) => unit.conversionQty === 1)!;
+    const purchasedUnit = product.units!.find(
+      (unit) => unit.id !== unitToKeep.id,
+    )!;
+
+    await repo.createPurchase({
+      supplierName: "PT Uji",
+      invoice: `INV-MOCK-UNIT-${Date.now()}`,
+      due: "2026-12-31",
+      items: [
+        {
+          productId: product.id,
+          productName: product.name,
+          productUnitId: purchasedUnit.id,
+          unitName: purchasedUnit.name,
+          quantity: 1,
+          unitCost: 1000,
+        },
+      ],
+    });
+
+    await expect(
+      repo.saveProduct({ ...product, units: [unitToKeep] }),
+    ).rejects.toThrow("Unit produk sudah dipakai transaksi");
+  });
+
   it("rejects saving a product with an unknown category", async () => {
     const repo = await freshMockRepository();
     const [first] = await repo.listProducts();
