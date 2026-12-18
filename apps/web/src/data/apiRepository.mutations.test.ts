@@ -939,11 +939,15 @@ describe("non-keyed creates", () => {
     expect(Object.keys(productInput).sort()).toEqual([
       "baseUnit",
       "categoryId",
+      "clientRequestId",
       "name",
       "sku",
       "thresholds",
       "units",
     ]);
+    expect(productInput.clientRequestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
     expect(productInput.units).toEqual([
       {
         unitName: "Kilogram",
@@ -973,10 +977,14 @@ describe("non-keyed creates", () => {
     )?.body?.variables?.input as Record<string, unknown>;
     expect(Object.keys(supplierInput).sort()).toEqual([
       "address",
+      "clientRequestId",
       "name",
       "notes",
       "phone",
     ]);
+    expect(supplierInput.clientRequestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
 
     await api.saveUser({
       id: "usr-1",
