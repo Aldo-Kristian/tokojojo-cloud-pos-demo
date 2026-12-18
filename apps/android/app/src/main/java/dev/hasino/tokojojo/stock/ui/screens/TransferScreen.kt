@@ -5,9 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,6 +57,13 @@ import dev.hasino.tokojojo.stock.ui.theme.IbmPlexMono
 import dev.hasino.tokojojo.stock.ui.theme.LocalTokoColors
 import dev.hasino.tokojojo.stock.ui.theme.PlusJakarta
 import java.math.BigDecimal
+
+internal fun transferAddLineQuantityError(quantityValid: Boolean): String? =
+    if (quantityValid) {
+        null
+    } else {
+        "Jumlah belum valid. Lengkapi angka dengan maksimal 3 desimal."
+    }
 
 @Composable
 fun TransferScreen(
@@ -211,6 +221,8 @@ private fun TransferCreateDialog(
     onCreate: (Location, Location, List<TransferLine>) -> Boolean,
 ) {
     val colors = LocalTokoColors.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
     var from by remember { mutableStateOf(Location.WAREHOUSE) }
     var to by remember { mutableStateOf(Location.STORE) }
     var productId by remember {
@@ -249,8 +261,8 @@ private fun TransferCreateDialog(
             error = "Pilih produk terlebih dahulu."
             return
         }
-        if (!quantityValid) {
-            error = "Jumlah tidak valid. Gunakan maksimal 3 desimal."
+        transferAddLineQuantityError(quantityValid)?.let {
+            error = it
             return
         }
         if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
@@ -362,6 +374,7 @@ private fun TransferCreateDialog(
                 QuantityStepper(
                     value = quantity,
                     onValueChange = { quantity = it },
+                    imeVisible = imeVisible,
                     onValidityChange = { quantityValid = it },
                     modifier = Modifier.fillMaxWidth(),
                 )
