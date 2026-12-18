@@ -51,6 +51,7 @@ import dev.hasino.tokojojo.stock.ui.components.SegmentedControl
 import dev.hasino.tokojojo.stock.ui.components.TextBadge
 import dev.hasino.tokojojo.stock.ui.components.TokoCard
 import dev.hasino.tokojojo.stock.ui.components.formatQuantityDisplay
+import dev.hasino.tokojojo.stock.ui.components.quantityInputError
 import dev.hasino.tokojojo.stock.ui.icons.TokoIcons
 import dev.hasino.tokojojo.stock.ui.theme.Dimens
 import dev.hasino.tokojojo.stock.ui.theme.IbmPlexMono
@@ -58,12 +59,8 @@ import dev.hasino.tokojojo.stock.ui.theme.LocalTokoColors
 import dev.hasino.tokojojo.stock.ui.theme.PlusJakarta
 import java.math.BigDecimal
 
-internal fun transferAddLineQuantityError(quantityValid: Boolean): String? =
-    if (quantityValid) {
-        null
-    } else {
-        "Jumlah belum valid. Lengkapi angka dengan maksimal 3 desimal."
-    }
+internal fun transferAddLineQuantityError(raw: String): String? =
+    quantityInputError(raw, allowZero = false)
 
 @Composable
 fun TransferScreen(
@@ -243,7 +240,7 @@ private fun TransferCreateDialog(
         )
     }
     var quantity by remember { mutableStateOf(BigDecimal.ONE) }
-    var quantityValid by remember { mutableStateOf(true) }
+    var quantityText by remember { mutableStateOf(formatQuantityDisplay(quantity)) }
     var productMenu by remember { mutableStateOf(false) }
     var unitMenu by remember { mutableStateOf(false) }
     var lines by remember { mutableStateOf(emptyList<TransferLine>()) }
@@ -261,12 +258,8 @@ private fun TransferCreateDialog(
             error = "Pilih produk terlebih dahulu."
             return
         }
-        transferAddLineQuantityError(quantityValid)?.let {
+        transferAddLineQuantityError(quantityText)?.let {
             error = it
-            return
-        }
-        if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
-            error = "Jumlah harus lebih dari nol."
             return
         }
         if (lines.any { it.productId == product.id }) {
@@ -275,6 +268,7 @@ private fun TransferCreateDialog(
         }
         lines = lines + TransferLine(product.id, unit.id, quantity)
         quantity = BigDecimal.ONE
+        quantityText = formatQuantityDisplay(quantity)
         error = null
     }
 
@@ -375,7 +369,7 @@ private fun TransferCreateDialog(
                     value = quantity,
                     onValueChange = { quantity = it },
                     imeVisible = imeVisible,
-                    onValidityChange = { quantityValid = it },
+                    onTextChange = { quantityText = it },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(

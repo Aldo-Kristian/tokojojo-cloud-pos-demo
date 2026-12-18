@@ -890,6 +890,7 @@ fun QuantityStepper(
     enabled: Boolean = true,
     imeVisible: Boolean? = null,
     onValidityChange: ((Boolean) -> Unit)? = null,
+    onTextChange: ((String) -> Unit)? = null,
 ) {
     val colors = LocalTokoColors.current
     val density = LocalDensity.current
@@ -913,6 +914,7 @@ fun QuantityStepper(
         }
     }
     LaunchedEffect(text) {
+        onTextChange?.invoke(text)
         onValidityChange?.invoke(quantityStepperCommitValid(text))
     }
 
