@@ -318,13 +318,19 @@ in `src/data/mutations.ts`:
   expired session is found on load, or when a different user logs in. The server
   replays the same entity for the same key/payload and returns `CONFLICT` for a
   changed payload on the same key.
-- Other writes (product/category/customer/supplier/user/settings/device/session
-  and sale void) have no key. The API accepts optional `clientRequestId` for
-  `createCategory`, `createCustomer`, `createProduct`, `createSupplier`, and
-  `createUser`, but the web client does not send those keys yet. They never
+- `createProduct`, `createCustomer`, `createSupplier`, and `createUser` also
+  send `clientRequestId` from the persisted keyed-intent store. The key is
+  canonicalized from the normalized create input (for `createUser`, the
+  password is excluded so it is never stored in `sessionStorage` or logs).
+  Identical retries after reload reuse the key; the key is released after a
+  successful create or a definite failure (such as `CONFLICT` or
+  `VALIDATION_FAILED`), and kept after an unknown outcome. Logout, session
+  expiry, or a different user clears the store. `createCategory` has no web
+  writer yet; the API supports its optional `clientRequestId` when a web path
+  is added.
+- Other writes (settings/device/session and sale void) have no key. They never
   auto-retry; an unknown outcome refreshes the owning lists before the user
-  decides what to do, and a lost create response can still duplicate those
-  records until the web client adopts the keys.
+  decides what to do.
 - Network and 5xx mutation failures are reported as unknown outcomes. A
   `CONFLICT`/`NOT_FOUND` is a definite failure and asks for a reload.
 

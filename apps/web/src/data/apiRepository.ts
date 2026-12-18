@@ -162,6 +162,7 @@ import {
   UserRole,
 } from "./gql/schema";
 import { requestGraphQL } from "./graphql/client";
+import { AppError } from "./graphql/errors";
 import { fetchAllPages, type FetchAllPagesResult } from "./graphql/pagination";
 import {
   isUnknownOutcome,
@@ -348,10 +349,13 @@ async function runMutation<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Non-keyed creates cannot be replayed safely. When the response is lost we
- * refresh the affected lists so the user can inspect the committed state before
- * deciding whether to submit again. Purchases move stock and avg_cost, so a
- * duplicate create would duplicate both.
+ * Refreshes the affected lists after an unknown mutation outcome so the user
+ * can inspect the committed state before deciding whether to submit again.
+ * Keyed creates (product, customer, supplier, user, purchase, purchase payment,
+ * cash flow) keep their clientRequestId for replay through this wrapper.
+ * Updates and non-keyed writes cannot be replayed safely, so a duplicate submit
+ * could duplicate their effects. `createCategory` has no web writer path yet,
+ * so it does not send a key.
  */
 async function runMutationWithRefresh<T>(
   work: () => Promise<T>,
@@ -366,6 +370,31 @@ async function runMutationWithRefresh<T>(
     throw error;
   }
 }
+
+async function runKeyedCreate<T>(
+  operation: string,
+  payload: unknown,
+  work: (clientRequestId: string) => Promise<T>,
+  refresh: Array<() => Promise<unknown>>,
+): Promise<T> {
+  const clientRequestId = keyedClientRequestId(operation, payload);
+  try {
+    const result = await runMutationWithRefresh(
+      () => work(clientRequestId),
+      refresh,
+    );
+    releaseKeyedIntent(operation, payload);
+    return result;
+  } catch (error) {
+    if (!isUnknownOutcome(error)) {
+      releaseKeyedIntent(operation, payload);
+    }
+    throw error;
+  }
+}
+
+const CREATE_USER_CONFLICT_MESSAGE =
+  "Username sudah dipakai atau pengguna sudah tersimpan dengan password berbeda. Muat ulang daftar pengguna; gunakan username lain atau reset password pengguna yang sudah ada.";
 
 async function syncActiveStatus<T>(options: {
   created: boolean;
@@ -733,23 +762,32 @@ export function createApiRepository(): Repository {
           }),
       ];
 
-      const saved = await runMutationWithRefresh(async () => {
-        const data = product.id
-          ? await requestGraphQL<WebUpdateProductMutation>(
+      const saved = product.id
+        ? await runMutationWithRefresh(async () => {
+            const data = await requestGraphQL<WebUpdateProductMutation>(
               WebUpdateProductDocument,
               {
                 id: product.id,
                 input: updateProductInput(product, categoryId),
               },
-            )
-          : await requestGraphQL<WebCreateProductMutation>(
-              WebCreateProductDocument,
-              { input: createProductInput(product, categoryId) },
             );
-        return "updateProduct" in data
-          ? data.updateProduct
-          : data.createProduct;
-      }, refresh);
+            return data.updateProduct;
+          }, refresh)
+        : await (() => {
+            const input = createProductInput(product, categoryId);
+            return runKeyedCreate(
+              "createProduct",
+              input,
+              async (clientRequestId) => {
+                const data = await requestGraphQL<WebCreateProductMutation>(
+                  WebCreateProductDocument,
+                  { input: { ...input, clientRequestId } },
+                );
+                return data.createProduct;
+              },
+              refresh,
+            );
+          })();
 
       const mapped = mapProduct(saved);
       const updated = await syncActiveStatus<Product>({
@@ -793,20 +831,26 @@ export function createApiRepository(): Repository {
             sort: { field: "name", direction: "ASC" },
           }),
       ];
-      const saved = await runMutationWithRefresh(async () => {
-        if (customer.id) {
-          const data = await requestGraphQL<WebUpdateCustomerMutation>(
-            WebUpdateCustomerDocument,
-            { id: customer.id, input },
+      const saved = customer.id
+        ? await runMutationWithRefresh(async () => {
+            const data = await requestGraphQL<WebUpdateCustomerMutation>(
+              WebUpdateCustomerDocument,
+              { id: customer.id, input },
+            );
+            return data.updateCustomer;
+          }, refresh)
+        : await runKeyedCreate(
+            "createCustomer",
+            input,
+            async (clientRequestId) => {
+              const data = await requestGraphQL<WebCreateCustomerMutation>(
+                WebCreateCustomerDocument,
+                { input: { ...input, clientRequestId } },
+              );
+              return data.createCustomer;
+            },
+            refresh,
           );
-          return data.updateCustomer;
-        }
-        const data = await requestGraphQL<WebCreateCustomerMutation>(
-          WebCreateCustomerDocument,
-          { input },
-        );
-        return data.createCustomer;
-      }, refresh);
 
       const mapped = mapCustomer(saved);
       const updated = await syncActiveStatus<ReturnType<typeof mapCustomer>>({
@@ -847,20 +891,26 @@ export function createApiRepository(): Repository {
             sort: { field: "name", direction: "ASC" },
           }),
       ];
-      const saved = await runMutationWithRefresh(async () => {
-        if (supplier.id) {
-          const data = await requestGraphQL<WebUpdateSupplierMutation>(
-            WebUpdateSupplierDocument,
-            { id: supplier.id, input },
+      const saved = supplier.id
+        ? await runMutationWithRefresh(async () => {
+            const data = await requestGraphQL<WebUpdateSupplierMutation>(
+              WebUpdateSupplierDocument,
+              { id: supplier.id, input },
+            );
+            return data.updateSupplier;
+          }, refresh)
+        : await runKeyedCreate(
+            "createSupplier",
+            input,
+            async (clientRequestId) => {
+              const data = await requestGraphQL<WebCreateSupplierMutation>(
+                WebCreateSupplierDocument,
+                { input: { ...input, clientRequestId } },
+              );
+              return data.createSupplier;
+            },
+            refresh,
           );
-          return data.updateSupplier;
-        }
-        const data = await requestGraphQL<WebCreateSupplierMutation>(
-          WebCreateSupplierDocument,
-          { input },
-        );
-        return data.createSupplier;
-      }, refresh);
 
       const mapped = mapSupplier(saved);
       const updated = await syncActiveStatus<ReturnType<typeof mapSupplier>>({
@@ -1220,30 +1270,53 @@ export function createApiRepository(): Repository {
             sort: { field: "name", direction: "ASC" },
           }),
       ];
-      const saved = await runMutationWithRefresh(async () => {
-        if (user.id) {
-          const input: UpdateUserInput = {
-            name: user.name.trim(),
-            role: user.role as unknown as UserRole,
-          };
-          const data = await requestGraphQL<WebUpdateUserMutation>(
-            WebUpdateUserDocument,
-            { id: user.id, input },
-          );
-          return data.updateUser;
-        }
-        const input: CreateUserInput = {
-          name: user.name.trim(),
-          username: user.username.trim().toLowerCase(),
-          password: password!,
-          role: user.role as unknown as UserRole,
-        };
-        const data = await requestGraphQL<WebCreateUserMutation>(
-          WebCreateUserDocument,
-          { input },
-        );
-        return data.createUser;
-      }, refresh);
+      const saved = user.id
+        ? await runMutationWithRefresh(async () => {
+            const input: UpdateUserInput = {
+              name: user.name.trim(),
+              role: user.role as unknown as UserRole,
+            };
+            const data = await requestGraphQL<WebUpdateUserMutation>(
+              WebUpdateUserDocument,
+              { id: user.id, input },
+            );
+            return data.updateUser;
+          }, refresh)
+        : await (async () => {
+            const baseInput = {
+              name: user.name.trim(),
+              username: user.username.trim().toLowerCase(),
+              role: user.role as unknown as UserRole,
+            };
+            try {
+              return await runKeyedCreate(
+                "createUser",
+                baseInput,
+                async (clientRequestId) => {
+                  const input: CreateUserInput = {
+                    ...baseInput,
+                    password: password!,
+                    clientRequestId,
+                  };
+                  const data = await requestGraphQL<WebCreateUserMutation>(
+                    WebCreateUserDocument,
+                    { input },
+                  );
+                  return data.createUser;
+                },
+                refresh,
+              );
+            } catch (error) {
+              if (error instanceof AppError && error.code === "CONFLICT") {
+                throw new AppError(
+                  "CONFLICT",
+                  CREATE_USER_CONFLICT_MESSAGE,
+                  error.status,
+                );
+              }
+              throw error;
+            }
+          })();
 
       const mapped = mapUser(saved);
       const updated = await syncActiveStatus<User>({
