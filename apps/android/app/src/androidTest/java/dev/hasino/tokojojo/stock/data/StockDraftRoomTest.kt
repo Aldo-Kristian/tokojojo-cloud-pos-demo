@@ -48,4 +48,64 @@ class StockDraftRoomTest {
                 database.close()
             }
         }
+
+    @Test
+    fun recoverSendingMarksOnlySendingDraftsAsUnknownOutcome() =
+        runBlocking {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val database =
+                Room
+                    .inMemoryDatabaseBuilder(context, StockCacheDatabase::class.java)
+                    .allowMainThreadQueries()
+                    .build()
+            try {
+                val store = RoomStockDraftStore(database.draftDao())
+                val sending =
+                    StockDraft(
+                        localDraftId = "draft-sending",
+                        userId = "user-1",
+                        deviceId = "device-1",
+                        operation = StockDraftOperation.RECEIVE,
+                        clientRequestId = "key-sending",
+                        payloadJson = "{\"marker\":\"sending\"}",
+                        notes = null,
+                        reason = null,
+                        step = StockDraftStep.CREATE,
+                        state = StockDraftState.SENDING,
+                        createdAt = 1L,
+                        updatedAt = 1L,
+                    )
+                val offline =
+                    StockDraft(
+                        localDraftId = "draft-offline",
+                        userId = "user-1",
+                        deviceId = "device-1",
+                        operation = StockDraftOperation.RECEIVE,
+                        clientRequestId = "key-offline",
+                        payloadJson = "{\"marker\":\"offline\"}",
+                        notes = null,
+                        reason = null,
+                        step = StockDraftStep.CREATE,
+                        state = StockDraftState.DRAFT,
+                        createdAt = 1L,
+                        updatedAt = 1L,
+                    )
+                store.save(sending)
+                store.save(offline)
+
+                store.recoverSending()
+
+                val recovered = requireNotNull(store.get("draft-sending"))
+                assertEquals(StockDraftState.UNKNOWN_OUTCOME, recovered.state)
+                assertEquals("PROCESS_INTERRUPTED", recovered.lastErrorCode)
+                assertEquals(sending.clientRequestId, recovered.clientRequestId)
+                assertEquals(sending.payloadJson, recovered.payloadJson)
+                val untouched = requireNotNull(store.get("draft-offline"))
+                assertEquals(StockDraftState.DRAFT, untouched.state)
+                assertEquals(null, untouched.lastErrorCode)
+                assertEquals(offline.payloadJson, untouched.payloadJson)
+            } finally {
+                database.close()
+            }
+        }
 }

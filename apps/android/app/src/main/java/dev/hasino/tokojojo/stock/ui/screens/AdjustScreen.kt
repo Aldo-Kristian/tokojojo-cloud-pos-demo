@@ -146,6 +146,9 @@ fun AdjustScreen(
         DraftActions(
             operation = StockDraftOperation.ADJUST,
             drafts = state.drafts,
+            submittingDraftIds = state.submittingDraftIds,
+            userId = state.userId,
+            deviceId = state.deviceId,
             onResend = onResendDraft,
             onEdit = onEditDraft,
             onDiscard = onDiscardDraft,
