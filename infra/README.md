@@ -82,8 +82,8 @@ SSH key and assign a public IPv4.
 ```bash
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  podman catatonit netavark dbus-user-session passt uidmap \
-  python3 python3-venv python3-pip openssl ca-certificates
+  podman catatonit netavark aardvark-dns nftables dbus-user-session passt \
+  uidmap python3 python3-venv python3-pip openssl ca-certificates
 
 sudo useradd --create-home --shell /bin/bash --user-group deploy
 sudo loginctl enable-linger deploy
@@ -193,10 +193,10 @@ podman-compose --env-file .env -f compose.yaml pull
 podman-compose --env-file .env -f compose.yaml up -d postgres
 # wait for postgres healthy, then run the one-off migration through the API image
 podman-compose --env-file .env -f compose.yaml run --rm api \
-  pnpm --filter @tokojojo/api db:migrate
+  ./node_modules/.bin/drizzle-kit migrate
 # Demo seed only; production seed refuses without SEED_ALLOW=1
 podman-compose --env-file .env -f compose.yaml run --rm -e SEED_ALLOW=1 api \
-  pnpm --filter @tokojojo/api db:seed
+  node --import tsx src/db/seed.ts
 podman-compose --env-file .env -f compose.yaml up -d
 ```
 
