@@ -15,11 +15,17 @@ RUN pnpm install --frozen-lockfile --filter @tokojojo/api...
 
 FROM docker.io/library/node:26.13.1-trixie-slim AS runtime
 
+# Keep pnpm in the runtime image for the documented one-off migration/seed
+# commands (`pnpm --filter @tokojojo/api db:migrate` / `db:seed`).
+COPY --from=deps /usr/local/bin/pnpm /usr/local/bin/pnpm
+COPY --from=deps /usr/local/lib/node_modules/pnpm /usr/local/lib/node_modules/pnpm
+
 WORKDIR /app
 
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3000
+WORKDIR /app/apps/api
 
 COPY --from=deps /app /app
 COPY apps/api /app/apps/api
