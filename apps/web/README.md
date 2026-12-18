@@ -148,6 +148,16 @@ The Settings Stok tab edits `lowStockGuidance`, the optional guidance text
 stored by `updateStoreSettings`. The fake non-persisted `lowStockPercent`
 control was removed because the API has no such field.
 
+## Supplier management
+
+The Purchasing Supplier tab shows only API-backed supplier fields: name,
+address, phone, notes, payable balance, and active status. Creating or editing
+sends name, phone, address, and notes through `createSupplier` or
+`updateSupplier`; active status is applied separately through
+`setSupplierActive` when it changes, and row actions also call
+`setSupplierActive` for the active/inactive toggle. Unsupported code,
+contact-name, and payment-term columns are not shown.
+
 ## List pagination limit
 
 List queries load every page sequentially, capped at 20 pages × 100 = 2,000
@@ -391,7 +401,8 @@ current session if it was the one revoked.
 The SDL has no field for these values, so the UI leaves them blank/null or
 derives a display value. They are never invented as zero or sent as fake input:
 
-- supplier code, contact person, and term days
+- supplier code, contact person, and payment terms (not exposed by the Supplier
+  API or UI; the old blank columns were removed)
 - user email and phone
 - product brand and color
 - receivable due date
