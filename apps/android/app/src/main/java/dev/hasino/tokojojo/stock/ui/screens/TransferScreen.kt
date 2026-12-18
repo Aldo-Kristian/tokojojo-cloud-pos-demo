@@ -5,9 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,12 +51,16 @@ import dev.hasino.tokojojo.stock.ui.components.SegmentedControl
 import dev.hasino.tokojojo.stock.ui.components.TextBadge
 import dev.hasino.tokojojo.stock.ui.components.TokoCard
 import dev.hasino.tokojojo.stock.ui.components.formatQuantityDisplay
+import dev.hasino.tokojojo.stock.ui.components.quantityInputError
 import dev.hasino.tokojojo.stock.ui.icons.TokoIcons
 import dev.hasino.tokojojo.stock.ui.theme.Dimens
 import dev.hasino.tokojojo.stock.ui.theme.IbmPlexMono
 import dev.hasino.tokojojo.stock.ui.theme.LocalTokoColors
 import dev.hasino.tokojojo.stock.ui.theme.PlusJakarta
 import java.math.BigDecimal
+
+internal fun transferAddLineQuantityError(raw: String): String? =
+    quantityInputError(raw, allowZero = false)
 
 @Composable
 fun TransferScreen(
@@ -214,6 +221,8 @@ private fun TransferCreateDialog(
     onCreate: (Location, Location, List<TransferLine>) -> Boolean,
 ) {
     val colors = LocalTokoColors.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
     var from by remember { mutableStateOf(Location.WAREHOUSE) }
     var to by remember { mutableStateOf(Location.STORE) }
     var productId by remember {
@@ -234,7 +243,7 @@ private fun TransferCreateDialog(
         )
     }
     var quantity by remember { mutableStateOf(BigDecimal.ONE) }
-    var quantityValid by remember { mutableStateOf(true) }
+    var quantityText by remember { mutableStateOf(formatQuantityDisplay(quantity)) }
     var productMenu by remember { mutableStateOf(false) }
     var unitMenu by remember { mutableStateOf(false) }
     var lines by remember { mutableStateOf(emptyList<TransferLine>()) }
@@ -252,12 +261,8 @@ private fun TransferCreateDialog(
             error = "Pilih produk terlebih dahulu."
             return
         }
-        if (!quantityValid) {
-            error = "Jumlah tidak valid. Gunakan maksimal 3 desimal."
-            return
-        }
-        if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
-            error = "Jumlah harus lebih dari nol."
+        transferAddLineQuantityError(quantityText)?.let {
+            error = it
             return
         }
         if (lines.any { it.productId == product.id }) {
@@ -266,6 +271,7 @@ private fun TransferCreateDialog(
         }
         lines = lines + TransferLine(product.id, unit.id, quantity)
         quantity = BigDecimal.ONE
+        quantityText = formatQuantityDisplay(quantity)
         error = null
     }
 
@@ -365,7 +371,8 @@ private fun TransferCreateDialog(
                 QuantityStepper(
                     value = quantity,
                     onValueChange = { quantity = it },
-                    onValidityChange = { quantityValid = it },
+                    imeVisible = imeVisible,
+                    onTextChange = { quantityText = it },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(

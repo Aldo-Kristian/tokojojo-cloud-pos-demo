@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -23,6 +25,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,12 +57,15 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -860,18 +866,46 @@ fun <T> SegmentedControl(
     }
 }
 
+internal fun quantityStepperFieldError(
+    raw: String,
+    touched: Boolean,
+    focused: Boolean,
+    imeVisible: Boolean,
+): String? =
+    quantityFieldError(
+        raw = raw,
+        allowZero = false,
+        touched = touched,
+        focused = focused,
+        imeVisible = imeVisible,
+    )
+
+internal fun quantityStepperCommitValid(raw: String): Boolean = parseQuantity(raw) != null
+
 @Composable
 fun QuantityStepper(
     value: BigDecimal,
     onValueChange: (BigDecimal) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    imeVisible: Boolean? = null,
     onValidityChange: ((Boolean) -> Unit)? = null,
+    onTextChange: ((String) -> Unit)? = null,
 ) {
     val colors = LocalTokoColors.current
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val resolvedImeVisible = imeVisible ?: (WindowInsets.ime.getBottom(density) > 0)
     var text by remember { mutableStateOf(formatQuantityDisplay(value)) }
     var focused by remember { mutableStateOf(false) }
-    val error = quantityInputError(text, allowZero = false)
+    var touched by remember { mutableStateOf(false) }
+    val fieldError =
+        quantityStepperFieldError(
+            raw = text,
+            touched = touched,
+            focused = focused,
+            imeVisible = resolvedImeVisible,
+        )
 
     LaunchedEffect(value) {
         val parsed = parseQuantity(text)
@@ -879,12 +913,14 @@ fun QuantityStepper(
             text = formatQuantityDisplay(value)
         }
     }
-    LaunchedEffect(error) {
-        onValidityChange?.invoke(error == null)
+    LaunchedEffect(text) {
+        onTextChange?.invoke(text)
+        onValidityChange?.invoke(quantityStepperCommitValid(text))
     }
 
     fun apply(next: BigDecimal) {
         text = formatQuantityDisplay(next)
+        touched = true
         onValueChange(next)
     }
 
@@ -894,8 +930,11 @@ fun QuantityStepper(
                 Modifier
                     .fillMaxWidth()
                     .height(Dimens.controlHeight)
-                    .border(1.dp, if (error != null) colors.danger else colors.lineControl, RoundedCornerShape(Dimens.radiusSm))
-                    .background(colors.surface, RoundedCornerShape(Dimens.radiusSm)),
+                    .border(
+                        1.dp,
+                        if (fieldError != null) colors.danger else colors.lineControl,
+                        RoundedCornerShape(Dimens.radiusSm),
+                    ).background(colors.surface, RoundedCornerShape(Dimens.radiusSm)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { apply(stepQuantity(value, -1)) }, enabled = enabled) {
@@ -905,6 +944,7 @@ fun QuantityStepper(
                 value = text,
                 onValueChange = { raw ->
                     text = raw.filter { it.isDigit() || it == ',' || it == '.' }
+                    touched = true
                     parseQuantity(text)?.let(onValueChange)
                 },
                 modifier =
@@ -912,6 +952,7 @@ fun QuantityStepper(
                         .weight(1f)
                         .onFocusChanged { focusState ->
                             if (focused && !focusState.isFocused) {
+                                touched = true
                                 parseQuantity(text)?.let { text = formatQuantityDisplay(it) }
                             }
                             focused = focusState.isFocused
@@ -927,15 +968,20 @@ fun QuantityStepper(
                         textAlign = TextAlign.Center,
                     ),
                 cursorBrush = SolidColor(colors.primary),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                    ),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
             )
             IconButton(onClick = { apply(stepQuantity(value, 1)) }, enabled = enabled) {
                 Icon(TokoIcons.Rounded.Add, contentDescription = "Tambah", tint = colors.primary)
             }
         }
-        if (error != null && text.isNotBlank() && !text.endsWith(",") && !text.endsWith(".")) {
+        if (fieldError != null) {
             Text(
-                text = error,
+                text = fieldError,
                 color = colors.danger,
                 fontFamily = PlusJakarta,
                 fontSize = 14.sp,
