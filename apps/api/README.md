@@ -183,7 +183,10 @@ The seed creates one store's development data:
 
 It uses fixed UUIDs and upserts, so running it twice does not duplicate rows.
 Seeding is refused when `APP_ENV=production` (with `NODE_ENV` as a fallback)
-unless `SEED_ALLOW=1` is set.
+unless `SEED_ALLOW=1` is set. In production, `SEED_ALLOW=1` must be paired with
+an explicit `SEED_PASSWORD` of at least 12 characters that is not the
+development default; the password is read from the environment and is never
+logged.
 
 ### Fresh database
 

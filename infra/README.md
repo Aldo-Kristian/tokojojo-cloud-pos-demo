@@ -194,16 +194,17 @@ podman-compose --env-file .env -f compose.yaml up -d postgres
 # wait for postgres healthy, then run the one-off migration through the API image
 podman-compose --env-file .env -f compose.yaml run --rm api \
   pnpm --filter @tokojojo/api db:migrate
-# Demo seed only; production seed refuses without SEED_ALLOW=1
-podman-compose --env-file .env -f compose.yaml run --rm -e SEED_ALLOW=1 api \
-  pnpm --filter @tokojojo/api db:seed
 podman-compose --env-file .env -f compose.yaml up -d
+# Demo seed only; production seed requires SEED_ALLOW=1 and an explicit
+# SEED_PASSWORD (at least 12 characters, never the development default).
+# Start the stack, then run db:seed through `podman exec --env-file` with a
+# temporary root-only env file containing DATABASE_URL, PASSWORD_PEPPER,
+# SEED_ALLOW=1, and SEED_PASSWORD; never put secrets in argv or logs.
 ```
 
 Rotate the seeded accounts immediately after seeding and before sharing the
-public URL. Once the stack and tunnel are up, log in at
-`https://tokojojo-demo.hasino.dev` as `owner` / `tokojojo_dev` (the seed
-password), open Users, and use the reset-password action for `admin`, `kasir`,
+public URL. Once the stack is up, log in as `owner` with the one-time seed
+password, open Users, and use the reset-password action for `admin`, `kasir`,
 `gudang`, and finally `owner` (resetting `owner` revokes the current session;
 log in again with the temporary owner password). Save the one-time temporary
 passwords in a password manager. Never reuse `.env.example` development

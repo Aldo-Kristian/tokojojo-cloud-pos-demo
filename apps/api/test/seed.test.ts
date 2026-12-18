@@ -163,26 +163,54 @@ test("seed hashes the four staff passwords with Argon2id and the current pepper"
   );
 });
 
-test("seed refuses production unless SEED_ALLOW=1", async () => {
+test("seed refuses production unless SEED_ALLOW=1 and a strong explicit SEED_PASSWORD are set", async () => {
   const previousAppEnv = process.env.APP_ENV;
   const previousSeedAllow = process.env.SEED_ALLOW;
+  const previousSeedPassword = process.env.SEED_PASSWORD;
   const previousPepper = process.env.PASSWORD_PEPPER;
 
   try {
     process.env.APP_ENV = "production";
     process.env.PASSWORD_PEPPER = previousPepper ?? "test-production-pepper";
     delete process.env.SEED_ALLOW;
+    delete process.env.SEED_PASSWORD;
 
     await assert.rejects(seedDatabase(testSql), /SEED_ALLOW=1/);
 
     process.env.SEED_ALLOW = "1";
+    await assert.rejects(seedDatabase(testSql), /SEED_PASSWORD is required/);
+
+    process.env.SEED_PASSWORD = SEED_PASSWORD;
+    await assert.rejects(seedDatabase(testSql), /development default/);
+
+    process.env.SEED_PASSWORD = "too-short";
+    await assert.rejects(seedDatabase(testSql), /at least 12 characters/);
+
+    process.env.SEED_PASSWORD = "test-production-only-seed-password";
     await seedDatabase(testSql);
+
+    const owner = await testSql`
+      select password_hash, password_pepper_version
+      from users
+      where id = ${SEED_USER_IDS.owner}`;
+    const pepperConfig = loadPepperConfigFromEnv();
+    assert.equal(
+      await verifyPassword(
+        owner[0].password_hash,
+        process.env.SEED_PASSWORD,
+        getPepper(pepperConfig, Number(owner[0].password_pepper_version)),
+      ),
+      true,
+    );
   } finally {
     if (previousAppEnv === undefined) delete process.env.APP_ENV;
     else process.env.APP_ENV = previousAppEnv;
 
     if (previousSeedAllow === undefined) delete process.env.SEED_ALLOW;
     else process.env.SEED_ALLOW = previousSeedAllow;
+
+    if (previousSeedPassword === undefined) delete process.env.SEED_PASSWORD;
+    else process.env.SEED_PASSWORD = previousSeedPassword;
 
     if (previousPepper === undefined) delete process.env.PASSWORD_PEPPER;
     else process.env.PASSWORD_PEPPER = previousPepper;

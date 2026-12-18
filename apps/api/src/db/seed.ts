@@ -7,10 +7,13 @@ import {
   hashPassword,
   loadPepperConfigFromEnv,
 } from "../auth/passwords.ts";
-import { loadRuntimeEnv } from "../config/env.ts";
+import { loadRuntimeEnv, type RuntimeEnv } from "../config/env.ts";
 import { sql } from "./client.ts";
 
+/** Development/test default only. Production seeding requires SEED_PASSWORD. */
 export const SEED_PASSWORD = "tokojojo_dev";
+
+const MIN_PRODUCTION_SEED_PASSWORD_LENGTH = 12;
 
 function fixedUuid(value: number): string {
   return `00000000-0000-4000-8000-${value.toString().padStart(12, "0")}`;
@@ -273,8 +276,7 @@ export const OPENING_STOCK: OpeningStock[] = seedProducts.flatMap(
   ],
 );
 
-function assertSeedAllowed(): void {
-  const runtimeEnv = loadRuntimeEnv();
+function assertSeedAllowed(runtimeEnv: RuntimeEnv): void {
   if (runtimeEnv.isProduction && process.env.SEED_ALLOW !== "1") {
     throw new Error(
       "Refusing to seed production. Set SEED_ALLOW=1 to seed this database.",
@@ -282,12 +284,39 @@ function assertSeedAllowed(): void {
   }
 }
 
+export function resolveSeedPassword(
+  runtimeEnv: RuntimeEnv,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const configured = env.SEED_PASSWORD?.trim();
+  if (!runtimeEnv.isProduction) return configured || SEED_PASSWORD;
+
+  if (!configured) {
+    throw new Error(
+      "SEED_PASSWORD is required when seeding production with SEED_ALLOW=1.",
+    );
+  }
+  if (configured.length < MIN_PRODUCTION_SEED_PASSWORD_LENGTH) {
+    throw new Error(
+      `SEED_PASSWORD must be at least ${MIN_PRODUCTION_SEED_PASSWORD_LENGTH} characters in production.`,
+    );
+  }
+  if (configured === SEED_PASSWORD) {
+    throw new Error(
+      "SEED_PASSWORD must not use the development default in production.",
+    );
+  }
+  return configured;
+}
+
 export async function seedDatabase(client: postgres.Sql = sql): Promise<void> {
-  assertSeedAllowed();
+  const runtimeEnv = loadRuntimeEnv();
+  assertSeedAllowed(runtimeEnv);
 
   const pepperConfig = loadPepperConfigFromEnv();
   const pepper = getPepper(pepperConfig, pepperConfig.currentVersion);
-  const passwordHash = await hashPassword(SEED_PASSWORD, pepper);
+  const seedPassword = resolveSeedPassword(runtimeEnv);
+  const passwordHash = await hashPassword(seedPassword, pepper);
 
   await client.begin(async (tx) => {
     for (const user of seedUsers) {
