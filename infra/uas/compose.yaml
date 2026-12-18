@@ -1,0 +1,103 @@
+# UAS production topology for tokojojo.aldokristian.dpdns.org.
+#
+#   Cloudflare proxy -> A record -> Elastic IP -> host nginx (TLS) -> API 127.0.0.1:3000
+#   Browser / native clients use the same /graphql origin.
+#
+# nginx and the TLS certificate live on the host. Only the API port is
+# published, bound to loopback; PostgreSQL has no host port. Secrets are
+# external Podman secrets owned by the rootless service user:
+#   postgres_password, password_pepper, paseto_active_private_key
+#
+# Run from this directory:
+#   podman-compose --env-file .env -f compose.yaml up -d
+
+services:
+  api:
+    image: ${API_IMAGE:-localhost/tokojojo-api:uas}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      PASSWORD_PEPPER_VERSION: ${PASSWORD_PEPPER_VERSION:-1}
+      PASETO_ACTIVE_KID: ${PASETO_ACTIVE_KID:?set PASETO_ACTIVE_KID}
+      PASETO_ACTIVE_PUBLIC_KEY: ${PASETO_ACTIVE_PUBLIC_KEY:?set PASETO_ACTIVE_PUBLIC_KEY}
+      PASETO_PREVIOUS_KID: ${PASETO_PREVIOUS_KID:-}
+      PASETO_PREVIOUS_PUBLIC_KEY: ${PASETO_PREVIOUS_PUBLIC_KEY:-}
+      POSTGRES_USER: ${POSTGRES_USER:-tokojojo}
+      POSTGRES_DB: ${POSTGRES_DB:-tokojojo}
+      POSTGRES_HOST: postgres
+      # nginx connects from the Podman gateway or loopback; nothing else can
+      # reach the loopback-published API port.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-loopback,${APP_SUBNET:-10.200.11.0/24}}
+      # Same-origin web is always allowed; keep the explicit production allowlist.
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://tokojojo.aldokristian.dpdns.org}
+      JSON_BODY_LIMIT: ${JSON_BODY_LIMIT:-1mb}
+    secrets:
+      - postgres_password
+      - password_pepper
+      - paseto_active_private_key
+    ports:
+      - "127.0.0.1:${API_BIND_PORT:-3000}:3000"
+    volumes:
+      - uploads-data:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'node -e "fetch(''http://127.0.0.1:3000/healthz'').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks:
+      - app
+      - data
+
+  postgres:
+    image: ${POSTGRES_IMAGE:-docker.io/library/postgres:19}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tokojojo}
+      POSTGRES_USER: ${POSTGRES_USER:-tokojojo}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - data
+
+secrets:
+  postgres_password:
+    external: true
+  password_pepper:
+    external: true
+  paseto_active_private_key:
+    external: true
+
+volumes:
+  postgres-data:
+  uploads-data:
+
+networks:
+  app:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${APP_SUBNET:-10.200.11.0/24}
+  data:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DATA_SUBNET:-10.200.12.0/24}
