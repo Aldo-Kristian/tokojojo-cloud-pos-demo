@@ -349,10 +349,13 @@ async function runMutation<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Non-keyed creates cannot be replayed safely. When the response is lost we
- * refresh the affected lists so the user can inspect the committed state before
- * deciding whether to submit again. Purchases move stock and avg_cost, so a
- * duplicate create would duplicate both.
+ * Refreshes the affected lists after an unknown mutation outcome so the user
+ * can inspect the committed state before deciding whether to submit again.
+ * Keyed creates (product, customer, supplier, user, purchase, purchase payment,
+ * cash flow) keep their clientRequestId for replay through this wrapper.
+ * Updates and non-keyed writes cannot be replayed safely, so a duplicate submit
+ * could duplicate their effects. `createCategory` has no web writer path yet,
+ * so it does not send a key.
  */
 async function runMutationWithRefresh<T>(
   work: () => Promise<T>,

@@ -540,7 +540,8 @@ describe("keyed stock writes", () => {
   });
 });
 
-describe("non-keyed creates", () => {
+// createCategory has no web writer path yet, so it is not covered here.
+describe("other web mutations", () => {
   const purchase = (unitCost: number | undefined) => ({
     supplierName: "PT Sumber",
     invoice: "INV-1",
