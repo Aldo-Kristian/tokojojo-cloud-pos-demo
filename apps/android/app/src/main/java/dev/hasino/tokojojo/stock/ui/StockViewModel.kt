@@ -1504,17 +1504,25 @@ class StockViewModel(
             return true
         }
         val pending =
-            drafts.firstOrNull { it.state == StockDraftState.UNKNOWN_OUTCOME }
-                ?: drafts.firstOrNull { it.state == StockDraftState.DRAFT }
-                ?: return false
-        if (samePayload(pending)) {
+            drafts
+                .filter {
+                    it.state == StockDraftState.UNKNOWN_OUTCOME || it.state == StockDraftState.DRAFT
+                }.sortedWith(
+                    compareBy<StockDraft> {
+                        if (it.state == StockDraftState.UNKNOWN_OUTCOME) 0 else 1
+                    }.thenBy { it.createdAt }
+                        .thenBy { it.localDraftId },
+                )
+        if (pending.isEmpty()) return false
+        val matching = pending.firstOrNull(samePayload)
+        if (matching != null) {
             _uiState.update { it.copy(message = "Draft yang sama dikirim ulang.") }
-            resendDraft(pending.localDraftId)
+            resendDraft(matching.localDraftId)
         } else {
             _uiState.update {
                 it.copy(
                     message =
-                        if (pending.state == StockDraftState.UNKNOWN_OUTCOME) {
+                        if (pending.any { draft -> draft.state == StockDraftState.UNKNOWN_OUTCOME }) {
                             "Ada draft tersimpan dengan hasil belum diketahui. Kirim ulang atau buang draft itu dulu."
                         } else {
                             "Ada draft yang masih tersimpan. Kirim ulang atau buang draft itu dulu."

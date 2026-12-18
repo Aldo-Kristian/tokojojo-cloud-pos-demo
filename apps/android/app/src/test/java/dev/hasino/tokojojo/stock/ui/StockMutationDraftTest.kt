@@ -1671,6 +1671,245 @@ class StockMutationDraftTest {
         }
 
     @Test
+    fun `submit with matching second draft resends it when DRAFT and UNKNOWN_OUTCOME are pending`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val unknownPayload = receivePayload("key-unknown", "INV-UNKNOWN")
+            val matchingPayload = receivePayload("key-matching", "INV-MATCH-MIXED", qty = "1.5")
+            drafts.save(
+                draft(
+                    "draft-unknown",
+                    "key-unknown",
+                    StockDraftState.UNKNOWN_OUTCOME,
+                    payloadJson = StockDraftPayloadCodec.encode(unknownPayload),
+                    createdAt = 1L,
+                ),
+            )
+            drafts.save(
+                draft(
+                    "draft-matching",
+                    "key-matching",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(matchingPayload),
+                    createdAt = 2L,
+                ),
+            )
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-MATCH-MIXED",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", requireNotNull(parseQuantity("1,5")), 64_200)),
+            )
+            advanceUntilIdle()
+
+            assertEquals(1, repository.receiveCalls)
+            assertEquals("key-matching", repository.lastReceiveRequest?.clientRequestId)
+            assertEquals(matchingPayload, repository.lastReceiveRequest)
+            assertEquals(setOf("draft-unknown", "draft-matching"), drafts.drafts.keys)
+            assertEquals(
+                setOf("key-unknown", "key-matching"),
+                drafts.drafts.values
+                    .map { it.clientRequestId }
+                    .toSet(),
+            )
+            assertEquals(
+                StockDraftState.UNKNOWN_OUTCOME,
+                drafts.drafts.getValue("draft-unknown").state,
+            )
+            val sent = drafts.drafts.getValue("draft-matching")
+            assertEquals(StockDraftState.SENT, sent.state)
+            assertEquals("key-matching", sent.clientRequestId)
+            assertEquals(StockDraftPayloadCodec.encode(matchingPayload), sent.payloadJson)
+        }
+
+    @Test
+    fun `submit with matching second DRAFT resends that draft when two DRAFT are pending`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val firstPayload = receivePayload("key-first", "INV-FIRST")
+            val secondPayload = receivePayload("key-second", "INV-SECOND", qty = "1.50")
+            drafts.save(
+                draft(
+                    "draft-first",
+                    "key-first",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(firstPayload),
+                    createdAt = 1L,
+                ),
+            )
+            drafts.save(
+                draft(
+                    "draft-second",
+                    "key-second",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(secondPayload),
+                    createdAt = 2L,
+                ),
+            )
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-SECOND",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", requireNotNull(parseQuantity("1,5")), 64_200)),
+            )
+            advanceUntilIdle()
+
+            assertEquals(1, repository.receiveCalls)
+            assertEquals("key-second", repository.lastReceiveRequest?.clientRequestId)
+            assertEquals(secondPayload, repository.lastReceiveRequest)
+            assertEquals(setOf("draft-first", "draft-second"), drafts.drafts.keys)
+            assertEquals(
+                setOf("key-first", "key-second"),
+                drafts.drafts.values
+                    .map { it.clientRequestId }
+                    .toSet(),
+            )
+            assertEquals(StockDraftState.DRAFT, drafts.drafts.getValue("draft-first").state)
+            val sent = drafts.drafts.getValue("draft-second")
+            assertEquals(StockDraftState.SENT, sent.state)
+            assertEquals("key-second", sent.clientRequestId)
+            assertEquals(StockDraftPayloadCodec.encode(secondPayload), sent.payloadJson)
+        }
+
+    @Test
+    fun `submit matching neither of two pending drafts is blocked without new draft or request`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val unknownPayload = receivePayload("key-unknown", "INV-UNKNOWN")
+            val draftPayload = receivePayload("key-draft", "INV-DRAFT")
+            drafts.save(
+                draft(
+                    "draft-unknown",
+                    "key-unknown",
+                    StockDraftState.UNKNOWN_OUTCOME,
+                    payloadJson = StockDraftPayloadCodec.encode(unknownPayload),
+                    createdAt = 1L,
+                ),
+            )
+            drafts.save(
+                draft(
+                    "draft-pending",
+                    "key-draft",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(draftPayload),
+                    createdAt = 2L,
+                ),
+            )
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-NO-MATCH",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", BigDecimal.ONE, 64_200)),
+            )
+            advanceUntilIdle()
+
+            assertEquals(0, repository.receiveCalls)
+            assertEquals(setOf("draft-unknown", "draft-pending"), drafts.drafts.keys)
+            assertEquals(
+                setOf("key-unknown", "key-draft"),
+                drafts.drafts.values
+                    .map { it.clientRequestId }
+                    .toSet(),
+            )
+            assertEquals(
+                StockDraftState.UNKNOWN_OUTCOME,
+                drafts.drafts.getValue("draft-unknown").state,
+            )
+            assertEquals(StockDraftState.DRAFT, drafts.drafts.getValue("draft-pending").state)
+            val message =
+                vm.uiState.value.message
+                    .orEmpty()
+            assertTrue(message.contains("tersimpan"))
+            assertTrue(message.contains("belum diketahui"))
+        }
+
+    @Test
+    fun `duplicate matching pending drafts resend UNKNOWN_OUTCOME then oldest createdAt`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val matchingPayloads =
+                listOf(
+                    Triple("draft-oldest-draft", "key-oldest-draft", StockDraftState.DRAFT) to 1L,
+                    Triple("draft-newer-draft", "key-newer-draft", StockDraftState.DRAFT) to 5L,
+                    Triple("draft-newer-unknown", "key-newer-unknown", StockDraftState.UNKNOWN_OUTCOME) to 30L,
+                    Triple("draft-oldest-unknown", "key-oldest-unknown", StockDraftState.UNKNOWN_OUTCOME) to 10L,
+                )
+            matchingPayloads.forEach { (identity, createdAt) ->
+                val (localDraftId, clientRequestId, state) = identity
+                drafts.save(
+                    draft(
+                        localDraftId,
+                        clientRequestId,
+                        state,
+                        payloadJson =
+                            StockDraftPayloadCodec.encode(
+                                receivePayload(clientRequestId, "INV-DUPLICATE", qty = "1.5"),
+                            ),
+                        createdAt = createdAt,
+                    ),
+                )
+            }
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-DUPLICATE",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", requireNotNull(parseQuantity("1,5")), 64_200)),
+            )
+            advanceUntilIdle()
+
+            assertEquals(1, repository.receiveCalls)
+            assertEquals("key-oldest-unknown", repository.lastReceiveRequest?.clientRequestId)
+            assertEquals(4, drafts.drafts.size)
+            assertEquals(
+                setOf(
+                    "key-oldest-draft",
+                    "key-newer-draft",
+                    "key-newer-unknown",
+                    "key-oldest-unknown",
+                ),
+                drafts.drafts.values
+                    .map { it.clientRequestId }
+                    .toSet(),
+            )
+            assertEquals(
+                StockDraftState.SENT,
+                drafts.drafts.getValue("draft-oldest-unknown").state,
+            )
+            assertEquals(
+                StockDraftState.DRAFT,
+                drafts.drafts.getValue("draft-oldest-draft").state,
+            )
+            assertEquals(
+                StockDraftState.DRAFT,
+                drafts.drafts.getValue("draft-newer-draft").state,
+            )
+            assertEquals(
+                StockDraftState.UNKNOWN_OUTCOME,
+                drafts.drafts.getValue("draft-newer-unknown").state,
+            )
+        }
+
+    @Test
     fun `discard DRAFT removes only selected draft`() =
         runTest {
             val drafts = FakeStockDraftStore()
@@ -2088,6 +2327,7 @@ class StockMutationDraftTest {
         step: StockDraftStep = StockDraftStep.CREATE,
         payloadJson: String = "{}",
         resultId: String? = null,
+        createdAt: Long = 1L,
     ) = StockDraft(
         localDraftId = localDraftId,
         userId = "user-1",
@@ -2099,8 +2339,8 @@ class StockMutationDraftTest {
         reason = null,
         step = step,
         state = state,
-        createdAt = 1L,
-        updatedAt = 1L,
+        createdAt = createdAt,
+        updatedAt = createdAt,
         resultId = resultId,
     )
 }
