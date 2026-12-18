@@ -79,3 +79,22 @@ describe("mock dashboard stock balances", () => {
     ).toBe(products.length * 2);
   });
 });
+
+describe("mock categories", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  it("adds created categories to listCategories and rejects duplicates", async () => {
+    const repo = await freshMockRepository();
+    expect(await repo.listCategories()).not.toContain("Kategori Baru");
+
+    expect(await repo.createCategory("  Kategori Baru  ")).toBe(
+      "Kategori Baru",
+    );
+    expect(await repo.listCategories()).toContain("Kategori Baru");
+    await expect(repo.createCategory("Kategori Baru")).rejects.toThrow(
+      "Nama kategori sudah dipakai. Gunakan nama lain.",
+    );
+  });
+});

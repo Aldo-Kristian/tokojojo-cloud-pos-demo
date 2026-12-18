@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AppError } from "../../data/graphql/errors";
 import { PartialSaveError } from "../../data/mutations";
+import { queryKeys } from "../../data/queryKeys";
 import type { Product } from "../../data/types";
 
 const mocks = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   listCategories: vi.fn(async () => ["Sembako"]),
   setProductActive: vi.fn(),
   saveProduct: vi.fn(),
+  createCategory: vi.fn(async (name: string) => name.trim()),
 }));
 
 vi.mock("@solidjs/router", () => ({
@@ -45,6 +47,7 @@ vi.mock("../../data/repository", () => ({
     listCategories: mocks.listCategories,
     setProductActive: mocks.setProductActive,
     saveProduct: mocks.saveProduct,
+    createCategory: mocks.createCategory,
   },
 }));
 
@@ -299,5 +302,72 @@ describe("product update partial save", () => {
       "Data tersimpan, tetapi status aktif gagal diubah.",
     );
     expect(document.body.textContent).toContain("Anda tidak punya akses.");
+  });
+});
+
+describe("inline category creation", () => {
+  it("creates a category inline, selects it, and invalidates the categories query", async () => {
+    mocks.listProducts.mockResolvedValue([]);
+    mocks.listCategories.mockResolvedValue([]);
+    mocks.createCategory.mockResolvedValueOnce("Makanan");
+    const { root, queryClient } = mount();
+    await wait(100);
+
+    const addProductButton = [...root.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Tambah Produk"),
+    );
+    expect(addProductButton).toBeDefined();
+    click(addProductButton!);
+    await wait(60);
+    expect(document.body.textContent).toContain(
+      "Belum ada kategori. Tambahkan kategori untuk melanjutkan.",
+    );
+    const nameLabel = [...document.querySelectorAll("label")].find((entry) =>
+      entry.textContent?.trim().startsWith("Nama produk"),
+    );
+    const nameInput = document.getElementById(
+      nameLabel!.htmlFor,
+    ) as HTMLInputElement;
+    nameInput.value = "Beras Baru";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const addCategoryButton = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent?.includes("Tambah kategori"),
+    );
+    expect(addCategoryButton).toBeDefined();
+    click(addCategoryButton!);
+    await wait(20);
+    const categoryInput = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Nama kategori baru"]',
+    );
+    expect(categoryInput).not.toBeNull();
+    categoryInput!.value = "Makanan";
+    categoryInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const saveCategoryButton = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Simpan",
+    );
+    expect(saveCategoryButton).toBeDefined();
+    click(saveCategoryButton!);
+    await vi.waitFor(
+      () => expect(mocks.createCategory).toHaveBeenCalledWith("Makanan"),
+      { timeout: 2000 },
+    );
+    await wait(80);
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.categories("usr-owner"),
+    });
+    const categoryLabel = [...document.querySelectorAll("label")].find(
+      (entry) => entry.textContent?.trim().startsWith("Kategori"),
+    );
+    const select = document.getElementById(
+      categoryLabel!.htmlFor,
+    ) as HTMLSelectElement;
+    expect(select.value).toBe("Makanan");
+    expect(
+      (document.getElementById(nameLabel!.htmlFor) as HTMLInputElement).value,
+    ).toBe("Beras Baru");
+    mocks.listCategories.mockResolvedValue(["Sembako"]);
   });
 });

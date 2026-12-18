@@ -596,9 +596,17 @@ export function ProductsPage() {
           <ProductFormModal
             product={entry().product}
             categories={categories().filter((name) => name !== "Semua")}
+            role={auth.user()?.role ?? null}
             canEdit={canEdit()}
             canViewCost={canSeeCost()}
             onClose={() => setEditing(null)}
+            onCategoryCreated={() => {
+              void invalidateMutation(
+                queryClient,
+                auth.user()?.id,
+                "createCategory",
+              );
+            }}
             onSaved={() => {
               const savedProduct = editing()?.product;
               void invalidateMutation(

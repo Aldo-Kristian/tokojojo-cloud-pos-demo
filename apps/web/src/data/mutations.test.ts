@@ -12,6 +12,7 @@ import {
 import { queryKeys } from "./queryKeys";
 
 const groups = {
+  category: ["categories"],
   product: [
     "products",
     "product",
@@ -81,6 +82,7 @@ const groups = {
 } as const;
 
 const expected: Record<MutationName, readonly string[]> = {
+  createCategory: groups.category,
   createProduct: groups.product,
   updateProduct: groups.product,
   setProductActive: groups.product,
@@ -124,7 +126,7 @@ function names(mutation: MutationName): string[] {
 describe("central invalidation map", () => {
   it("covers every mutation exactly once", () => {
     const mutations = Object.keys(expected) as MutationName[];
-    expect(mutations).toHaveLength(32);
+    expect(mutations).toHaveLength(33);
     for (const mutation of mutations) {
       expect(names(mutation)).toEqual(expected[mutation]);
     }
@@ -185,6 +187,12 @@ describe("central invalidation map", () => {
         expect.arrayContaining(["dashboard", "inventoryReport"]),
       );
     }
+  });
+
+  it("invalidates only the categories query after createCategory", () => {
+    expect(invalidationKeys("usr-1", "createCategory")).toEqual([
+      queryKeys.categories("usr-1"),
+    ]);
   });
 
   it("documents that purchase and cash replay keys are available", () => {

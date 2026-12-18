@@ -448,3 +448,217 @@ describe("product partial save retry through the real adapter", () => {
     ).toBe(true);
   });
 });
+
+describe("category fallback and inline creation through the real adapter", () => {
+  it("does not fall back to Lainnya on empty API categories and blocks save without WebCreateProduct", async () => {
+    const { ProductFormModal } = await import("./ProductFormModal");
+    stub = stubFetch((request: StubRequest) => {
+      switch (operation(request)) {
+        case "WebProducts":
+          return graphqlData({
+            products: { pageInfo: emptyPage, items: [] },
+          });
+        case "WebStockBalances":
+          return graphqlData({
+            stockBalances: { pageInfo: emptyPage, items: [] },
+          });
+        case "WebCategories":
+          return graphqlData({ categories: [] });
+        default:
+          throw new Error(`unexpected ${operation(request)}`);
+      }
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    dispose = render(
+      () => (
+        <ToastProvider>
+          <ProductFormModal
+            product={null}
+            categories={[]}
+            role="OWNER"
+            canEdit
+            canViewCost
+            onClose={() => undefined}
+            onSaved={() => undefined}
+          />
+        </ToastProvider>
+      ),
+      root,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(
+      [...document.querySelectorAll("option")].map((option) =>
+        option.textContent?.trim(),
+      ),
+    ).not.toContain("Lainnya");
+    expect(document.body.textContent).toContain(
+      "Belum ada kategori. Tambahkan kategori untuk melanjutkan.",
+    );
+    setField("Nama produk", "Beras Baru");
+    setField("SKU", "SKU-BARU");
+    setField("Barcode utama", "8999000001");
+    setField("Harga jual dasar", "15000");
+    click(
+      [...document.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Simpan perubahan",
+      )!,
+    );
+    await vi.waitFor(
+      () =>
+        expect(document.body.textContent).toContain(
+          "Kategori produk wajib dipilih.",
+        ),
+      { timeout: 2000 },
+    );
+    expect(
+      stub.calls.some((call) => operation(call) === "WebCreateProduct"),
+    ).toBe(false);
+  });
+
+  it("sends WebCreateCategory with a clientRequestId and selects the new category without clearing the form", async () => {
+    const { ProductFormModal } = await import("./ProductFormModal");
+    stub = stubFetch((request: StubRequest) => {
+      switch (operation(request)) {
+        case "WebCreateCategory": {
+          const input = request.body?.variables?.input as { name: string };
+          return graphqlData({
+            createCategory: { id: "cat-2", name: input.name },
+          });
+        }
+        case "WebCategories":
+          return graphqlData({ categories: [] });
+        default:
+          throw new Error(`unexpected ${operation(request)}`);
+      }
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const onClose = vi.fn();
+    const onCategoryCreated = vi.fn();
+    dispose = render(
+      () => (
+        <ToastProvider>
+          <ProductFormModal
+            product={null}
+            categories={[]}
+            role="OWNER"
+            canEdit
+            canViewCost
+            onClose={onClose}
+            onSaved={() => undefined}
+            onCategoryCreated={onCategoryCreated}
+          />
+        </ToastProvider>
+      ),
+      root,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    setField("Nama produk", "Beras Baru");
+    setField("SKU", "SKU-BARU");
+    click(
+      [...document.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Tambah kategori"),
+      )!,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const categoryInput = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Nama kategori baru"]',
+    );
+    expect(categoryInput).not.toBeNull();
+    categoryInput!.value = "Makanan";
+    categoryInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    click(
+      [...document.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Simpan",
+      )!,
+    );
+    await vi.waitFor(() => expect(onCategoryCreated).toHaveBeenCalledTimes(1), {
+      timeout: 2000,
+    });
+
+    const createCalls = stub.calls.filter(
+      (call) => operation(call) === "WebCreateCategory",
+    );
+    expect(createCalls).toHaveLength(1);
+    const input = createCalls[0]?.body?.variables?.input as {
+      name: string;
+      clientRequestId: string;
+    };
+    expect(input.name).toBe("Makanan");
+    expect(input.clientRequestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    const categoryLabel = [...document.querySelectorAll("label")].find(
+      (entry) => entry.textContent?.trim().startsWith("Kategori"),
+    );
+    const select = document.getElementById(
+      categoryLabel!.htmlFor,
+    ) as HTMLSelectElement;
+    expect(select.value).toBe("Makanan");
+    const nameLabel = [...document.querySelectorAll("label")].find((entry) =>
+      entry.textContent?.trim().startsWith("Nama produk"),
+    );
+    expect(
+      (document.getElementById(nameLabel!.htmlFor) as HTMLInputElement).value,
+    ).toBe("Beras Baru");
+  });
+
+  it("shows the clear duplicate-category message when the server returns CONFLICT", async () => {
+    const { ProductFormModal } = await import("./ProductFormModal");
+    stub = stubFetch((request: StubRequest) => {
+      switch (operation(request)) {
+        case "WebCreateCategory":
+          return graphqlFailure("CONFLICT", "Nama kategori sudah dipakai.");
+        case "WebCategories":
+          return graphqlData({ categories: [] });
+        default:
+          throw new Error(`unexpected ${operation(request)}`);
+      }
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    dispose = render(
+      () => (
+        <ToastProvider>
+          <ProductFormModal
+            product={null}
+            categories={[]}
+            role="OWNER"
+            canEdit
+            canViewCost
+            onClose={() => undefined}
+            onSaved={() => undefined}
+          />
+        </ToastProvider>
+      ),
+      root,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    click(
+      [...document.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Tambah kategori"),
+      )!,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const categoryInput = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Nama kategori baru"]',
+    );
+    categoryInput!.value = "Sembako";
+    categoryInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    click(
+      [...document.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Simpan",
+      )!,
+    );
+    await vi.waitFor(
+      () =>
+        expect(document.body.textContent).toContain(
+          "Nama kategori sudah dipakai. Gunakan nama lain.",
+        ),
+      { timeout: 2000 },
+    );
+  });
+});

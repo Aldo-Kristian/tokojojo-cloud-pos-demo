@@ -102,6 +102,9 @@ function saleItemBaseQty(item: SaleItem, quantity = item.quantity): number {
 }
 
 let localProducts = clone(products);
+let localCategories = clone(
+  [...new Set(products.map((product) => product.category))].sort(),
+);
 let localCustomers = clone(customers);
 let localSuppliers = clone(suppliers);
 let localTransfers = clone(transfers);
@@ -311,9 +314,18 @@ const mockRepository = {
 
   async listCategories(): Promise<string[]> {
     await delay();
-    return [
-      ...new Set(localProducts.map((product) => product.category)),
-    ].sort();
+    return clone(localCategories);
+  },
+
+  async createCategory(name: string): Promise<string> {
+    await delay();
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Nama kategori wajib diisi.");
+    if (localCategories.includes(trimmed)) {
+      throw new Error("Nama kategori sudah dipakai. Gunakan nama lain.");
+    }
+    localCategories = [...localCategories, trimmed].sort();
+    return trimmed;
   },
 
   async saveProduct(product: Product): Promise<Product> {
@@ -363,6 +375,9 @@ const mockRepository = {
     );
     const firstError = Object.values(errors)[0];
     if (firstError) throw new Error(firstError);
+    if (!localCategories.includes(normalized.category)) {
+      localCategories = [...localCategories, normalized.category].sort();
+    }
 
     let saved: Product;
     if (isNew) {

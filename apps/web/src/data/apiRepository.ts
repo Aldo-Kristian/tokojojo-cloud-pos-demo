@@ -49,6 +49,8 @@ import {
   type WebCompleteTransferMutation,
   WebCreateCashFlowDocument,
   type WebCreateCashFlowMutation,
+  WebCreateCategoryDocument,
+  type WebCreateCategoryMutation,
   WebCreateCustomerDocument,
   type WebCreateCustomerMutation,
   WebCreateOpnameDocument,
@@ -142,6 +144,7 @@ import {
   type AddPurchasePaymentInput,
   CashFlowCategory,
   CashFlowType,
+  type CategoryInput,
   type CreateCashFlowInput,
   type CreateOpnameInput,
   type CreateProductInput,
@@ -351,11 +354,10 @@ async function runMutation<T>(work: () => Promise<T>): Promise<T> {
 /**
  * Refreshes the affected lists after an unknown mutation outcome so the user
  * can inspect the committed state before deciding whether to submit again.
- * Keyed creates (product, customer, supplier, user, purchase, purchase payment,
- * cash flow) keep their clientRequestId for replay through this wrapper.
- * Updates and non-keyed writes cannot be replayed safely, so a duplicate submit
- * could duplicate their effects. `createCategory` has no web writer path yet,
- * so it does not send a key.
+ * Keyed creates (product, category, customer, supplier, user, purchase,
+ * purchase payment, cash flow) keep their clientRequestId for replay through
+ * this wrapper. Updates and non-keyed writes cannot be replayed safely, so a
+ * duplicate submit could duplicate their effects.
  */
 async function runMutationWithRefresh<T>(
   work: () => Promise<T>,
@@ -392,6 +394,9 @@ async function runKeyedCreate<T>(
     throw error;
   }
 }
+
+const CREATE_CATEGORY_CONFLICT_MESSAGE =
+  "Nama kategori sudah dipakai. Gunakan nama lain.";
 
 const CREATE_USER_CONFLICT_MESSAGE =
   "Username sudah dipakai atau pengguna sudah tersimpan dengan password berbeda. Muat ulang daftar pengguna; gunakan username lain atau reset password pengguna yang sudah ada.";
@@ -464,6 +469,35 @@ export function createApiRepository(): Repository {
         WebCategoriesDocument,
       );
       return mapCategories(data.categories);
+    },
+
+    async createCategory(name: string): Promise<string> {
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error("Nama kategori wajib diisi.");
+      const input: CategoryInput = { name: trimmed };
+      try {
+        return await runKeyedCreate(
+          "createCategory",
+          input,
+          async (clientRequestId) => {
+            const data = await requestGraphQL<WebCreateCategoryMutation>(
+              WebCreateCategoryDocument,
+              { input: { ...input, clientRequestId } },
+            );
+            return data.createCategory.name;
+          },
+          [() => requestGraphQL<WebCategoriesQuery>(WebCategoriesDocument)],
+        );
+      } catch (error) {
+        if (error instanceof AppError && error.code === "CONFLICT") {
+          throw new AppError(
+            "CONFLICT",
+            CREATE_CATEGORY_CONFLICT_MESSAGE,
+            error.status,
+          );
+        }
+        throw error;
+      }
     },
 
     async listCustomers() {

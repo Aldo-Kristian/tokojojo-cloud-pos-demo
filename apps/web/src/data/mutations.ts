@@ -24,6 +24,7 @@ import type { PaymentMethod } from "./types";
 export const KEYS_AVAILABLE = true;
 
 export type MutationName =
+  | "createCategory"
   | "createProduct"
   | "updateProduct"
   | "setProductActive"
@@ -59,6 +60,7 @@ export type MutationName =
 
 type KeyFactory = (userId: string | null | undefined) => readonly unknown[];
 
+const categoryKeys: KeyFactory[] = [(userId) => queryKeys.categories(userId)];
 const productKeys: KeyFactory[] = [
   (userId) => queryKeys.products(userId),
   (userId) => [...queryKeys.root(userId), "product"],
@@ -154,6 +156,7 @@ const deviceSessionKeys: KeyFactory[] = [
  * owned by its domain. Additions must be justified by an SDL field or a screen.
  */
 export const MUTATION_INVALIDATIONS: Record<MutationName, KeyFactory[]> = {
+  createCategory: categoryKeys,
   createProduct: productKeys,
   updateProduct: productKeys,
   setProductActive: productKeys,
