@@ -60,3 +60,9 @@ load/results/
 *.swp
 .DS_Store
 Thumbs.db
+
+# UAS local secrets and encrypted backups (never commit)
+.secrets/
+*.age
+age-key*
+backup-age-key*
