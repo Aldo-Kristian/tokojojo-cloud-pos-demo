@@ -2309,6 +2309,76 @@ mod tests {
     }
 
     #[test]
+    fn reset_propagates_quarantine_dir_and_data_dir_sync_errors() {
+        let directory = TempDir::new().expect("temp dir");
+        let data_dir = directory.path();
+        std::fs::write(data_dir.join(ENROLLMENT_STARTED_FILE_NAME), b"started")
+            .expect("write started marker");
+        let quarantine_root = data_dir.join(ENROLLMENT_QUARANTINE_DIR_NAME);
+        std::fs::create_dir_all(&quarantine_root).expect("existing quarantine root");
+        let mut synced: Vec<PathBuf> = Vec::new();
+
+        let quarantine_dir_error = reset_incomplete_enrollment_with(
+            data_dir,
+            |from, to| std::fs::rename(from, to),
+            |dir| {
+                synced.push(dir.to_path_buf());
+                Err(PosError::new(
+                    STORAGE_FAILED,
+                    "simulated quarantine dir sync failure",
+                ))
+            },
+        )
+        .expect_err("quarantine directory sync failure must propagate");
+        assert_eq!(quarantine_dir_error.code, STORAGE_FAILED);
+        assert_eq!(
+            quarantine_dir_error.message,
+            "simulated quarantine dir sync failure"
+        );
+        assert_eq!(
+            synced.len(),
+            1,
+            "later quarantine-root and data-dir syncs must not run after failure"
+        );
+        assert_eq!(synced[0].parent(), Some(quarantine_root.as_path()));
+        assert_ne!(synced[0], quarantine_root);
+        assert_ne!(synced[0], data_dir);
+
+        let directory = TempDir::new().expect("temp dir");
+        let data_dir = directory.path();
+        std::fs::write(data_dir.join(ENROLLMENT_STARTED_FILE_NAME), b"started")
+            .expect("write started marker");
+        let quarantine_root = data_dir.join(ENROLLMENT_QUARANTINE_DIR_NAME);
+        let mut synced: Vec<PathBuf> = Vec::new();
+        let mut calls = 0;
+
+        let data_dir_error = reset_incomplete_enrollment_with(
+            data_dir,
+            |from, to| std::fs::rename(from, to),
+            |dir| {
+                synced.push(dir.to_path_buf());
+                calls += 1;
+                if calls == 4 {
+                    Err(PosError::new(
+                        STORAGE_FAILED,
+                        "simulated data dir sync failure",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect_err("final data directory sync failure must propagate");
+        assert_eq!(data_dir_error.code, STORAGE_FAILED);
+        assert_eq!(data_dir_error.message, "simulated data dir sync failure");
+        assert_eq!(synced.len(), 4);
+        assert_eq!(synced[0], data_dir);
+        assert_eq!(synced[1].parent(), Some(quarantine_root.as_path()));
+        assert_eq!(synced[2], quarantine_root);
+        assert_eq!(synced[3], data_dir);
+    }
+
+    #[test]
     fn reset_rolls_back_when_a_move_fails_midway() {
         let directory = TempDir::new().expect("temp dir");
         let data_dir = directory.path();
