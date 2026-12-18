@@ -243,6 +243,75 @@ test("CORS allows configured origins and rejects unknown cross-origin writes", a
   }
 });
 
+test("baseline security headers are present and production adds a strict CSP", async () => {
+  const development = await startServer({ checkDatabase: async () => {} });
+  try {
+    const response = await fetch(`${development.baseUrl}/healthz`);
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("x-frame-options"), "DENY");
+    assert.equal(
+      response.headers.get("referrer-policy"),
+      "strict-origin-when-cross-origin",
+    );
+    assert.equal(
+      response.headers.get("permissions-policy"),
+      "camera=(), microphone=(), geolocation=()",
+    );
+    assert.equal(response.headers.get("content-security-policy"), null);
+  } finally {
+    await development.close();
+  }
+
+  const production = await startServer({
+    nodeEnv: "production",
+    checkDatabase: async () => {},
+  });
+  try {
+    const response = await fetch(`${production.baseUrl}/healthz`);
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    const csp = response.headers.get("content-security-policy") ?? "";
+    assert.match(csp, /default-src 'none'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
+  } finally {
+    await production.close();
+  }
+});
+
+test("production CORS allows only explicitly configured origins", async () => {
+  const server = await startServer({
+    nodeEnv: "production",
+    corsOrigins: "https://tokojojo.aldokristian.dpdns.org",
+    checkDatabase: async () => {},
+  });
+
+  try {
+    const allowed = await fetch(`${server.baseUrl}/graphql`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://tokojojo.aldokristian.dpdns.org",
+        "access-control-request-method": "POST",
+      },
+    });
+    assert.equal(allowed.status, 204);
+    assert.equal(
+      allowed.headers.get("access-control-allow-origin"),
+      "https://tokojojo.aldokristian.dpdns.org",
+    );
+    assert.equal(
+      allowed.headers.get("access-control-allow-credentials"),
+      "true",
+    );
+
+    const blocked = await postGraphQL(server, "{ __typename }", {
+      origin: "https://evil.example",
+    });
+    assert.equal(blocked.status, 403);
+  } finally {
+    await server.close();
+  }
+});
+
 test("introspection is disabled in production", async () => {
   const server = await startServer({
     nodeEnv: "production",

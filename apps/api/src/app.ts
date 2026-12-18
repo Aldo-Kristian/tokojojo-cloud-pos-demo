@@ -14,6 +14,7 @@ import { corsMiddleware, resolveAllowedOrigins } from "./http/cors.ts";
 import { errorHandler, notFoundHandler } from "./http/errors.ts";
 import { graphqlGuardMiddleware } from "./http/graphql-guard.ts";
 import { requestIdMiddleware } from "./http/request-id.ts";
+import { securityHeadersMiddleware } from "./http/security-headers.ts";
 import { API_VERSION } from "./version.ts";
 
 export interface CreateAppOptions {
@@ -92,6 +93,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       runtimeEnv,
     });
 
+  app.use(securityHeadersMiddleware({ isProduction }));
   app.use(requestIdMiddleware());
   app.use(corsMiddleware(allowedOrigins));
 
