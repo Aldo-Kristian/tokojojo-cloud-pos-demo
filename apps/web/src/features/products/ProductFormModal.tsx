@@ -10,17 +10,16 @@ import {
   useToast,
 } from "@tokojojo/ui";
 import { Plus, Trash2 } from "lucide-solid";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 
 import { isMockDataSource } from "../../app/dataSource";
-import { can } from "../../app/permissions";
 import {
   isUnknownOutcome,
   partialSaveCreated,
   partialSaveId,
 } from "../../data/mutations";
 import { repository } from "../../data/repository";
-import type { Product, ProductUnit, Role } from "../../data/types";
+import type { Product, ProductUnit } from "../../data/types";
 import {
   baseUnit,
   baseUnitCost,
@@ -52,32 +51,26 @@ type FormState = {
 export function ProductFormModal(props: {
   product: Product | null;
   categories: string[];
-  role?: Role | null;
   canEdit: boolean;
   canViewCost: boolean;
   onClose: () => void;
   onSaved: () => void;
-  onCategoryCreated?: () => void;
+  onManageCategories?: () => void;
 }) {
   const toast = useToast();
   const mockMode = isMockDataSource();
-  const canCreateCategory = () => can(props.role, "catalog:write");
-  const [addedCategories, setAddedCategories] = createSignal<string[]>([]);
   const categoryOptions = () => {
-    const options = [...new Set([...props.categories, ...addedCategories()])];
+    const options = [...props.categories];
     const current = props.product?.category;
     if (current && !options.includes(current)) options.push(current);
     return options;
   };
+  const noCategories = () => categoryOptions().length === 0;
   const [saving, setSaving] = createSignal(false);
   const [persistedId, setPersistedId] = createSignal(props.product?.id ?? "");
   const [requiresUnitReload, setRequiresUnitReload] = createSignal(false);
   const [reloadingUnits, setReloadingUnits] = createSignal(false);
   const [errors, setErrors] = createSignal<Record<string, string>>({});
-  const [addingCategory, setAddingCategory] = createSignal(false);
-  const [newCategoryName, setNewCategoryName] = createSignal("");
-  const [categoryError, setCategoryError] = createSignal("");
-  const [savingCategory, setSavingCategory] = createSignal(false);
   const isEditMode = () => Boolean(props.product || persistedId());
   const [form, setForm] = createSignal<FormState>({
     name: props.product?.name ?? "",
@@ -165,37 +158,16 @@ export function ProductFormModal(props: {
     }
   };
 
-  const submitCategory = async () => {
-    if (savingCategory()) return;
-    const name = newCategoryName().trim();
-    if (!name) {
-      setCategoryError("Nama kategori wajib diisi.");
+  createEffect(() => {
+    const options = categoryOptions();
+    if (options.length === 0) {
+      if (form().category) update("category", "");
       return;
     }
-    setCategoryError("");
-    setSavingCategory(true);
-    try {
-      const created = await repository.createCategory(name);
-      const categoryName = created.trim() || name;
-      setAddedCategories((current) =>
-        current.includes(categoryName) ? current : [...current, categoryName],
-      );
-      update("category", categoryName);
-      setNewCategoryName("");
-      setAddingCategory(false);
-      props.onCategoryCreated?.();
-      toast.notify(`Kategori ${categoryName} ditambahkan.`);
-    } catch (caught) {
-      const message =
-        caught instanceof Error && caught.message.trim()
-          ? caught.message
-          : "Kategori gagal ditambahkan.";
-      setCategoryError(message);
-      toast.notify(message, "danger");
-    } finally {
-      setSavingCategory(false);
+    if (!options.includes(form().category)) {
+      update("category", options[0]!);
     }
-  };
+  });
 
   const updateUnit = (
     index: number,
@@ -263,6 +235,13 @@ export function ProductFormModal(props: {
       };
     };
     if (saving()) return;
+    if (noCategories()) {
+      setErrors((current) => ({
+        ...current,
+        category: "Kategori produk wajib dipilih.",
+      }));
+      return;
+    }
     if (persistedId() && requiresUnitReload()) {
       toast.notify(
         "Satuan produk belum berhasil dimuat ulang. Klik Muat ulang sebelum menyimpan.",
@@ -276,12 +255,6 @@ export function ProductFormModal(props: {
       const existing = await repository.listProducts();
       const validate = () => {
         const next = validateProductInput(built.input, existing, persistedId());
-        if (
-          !built.input.category ||
-          !categoryOptions().includes(built.input.category)
-        ) {
-          next.category = "Kategori produk wajib dipilih.";
-        }
         if (!built.minStockText) {
           next.minStock = "Stok minimum gudang wajib diisi.";
         }
@@ -343,6 +316,7 @@ export function ProductFormModal(props: {
             <Button
               variant="primary"
               loading={saving()}
+              disabled={noCategories()}
               onClick={() => void save()}
             >
               Simpan perubahan
@@ -360,83 +334,38 @@ export function ProductFormModal(props: {
               onInput={(event) => update("name", event.currentTarget.value)}
             />
           </Field>
-          <Field label="Kategori" error={errors().category}>
-            <div class="flex items-start gap-2">
+          <Field label="Kategori" required error={errors().category}>
+            <Show
+              when={!noCategories()}
+              fallback={
+                <div class="flex flex-col items-start gap-2 rounded-[6px] border border-dashed border-line-control bg-subtle p-3">
+                  <p class="text-xs text-ink-secondary">
+                    Belum ada kategori produk. Tambahkan kategori terlebih
+                    dahulu sebelum menyimpan produk.
+                  </p>
+                  <Show when={!readOnly && props.onManageCategories}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => props.onManageCategories?.()}
+                    >
+                      Kelola kategori
+                    </Button>
+                  </Show>
+                </div>
+              }
+            >
               <Select
-                class="min-w-0 flex-1"
                 value={form().category}
-                disabled={readOnly || categoryOptions().length === 0}
-                onChange={(event) => {
-                  update("category", event.currentTarget.value);
-                  setCategoryError("");
-                }}
+                disabled={readOnly}
+                onChange={(event) =>
+                  update("category", event.currentTarget.value)
+                }
               >
-                <Show when={categoryOptions().length === 0}>
-                  <option value="">Belum ada kategori</option>
-                </Show>
                 <For each={categoryOptions()}>
-                  {(item) => <option value={item}>{item}</option>}
+                  {(item) => <option>{item}</option>}
                 </For>
               </Select>
-              <Show when={canCreateCategory() && !readOnly}>
-                <Button
-                  size="sm"
-                  disabled={addingCategory() || saving()}
-                  onClick={() => {
-                    if (addingCategory()) return;
-                    setNewCategoryName("");
-                    setCategoryError("");
-                    setAddingCategory(true);
-                  }}
-                >
-                  <Plus size={14} /> Tambah kategori
-                </Button>
-              </Show>
-            </div>
-            <Show when={categoryOptions().length === 0}>
-              <p class="text-xs text-ink-muted">
-                {canCreateCategory()
-                  ? "Belum ada kategori. Tambahkan kategori untuk melanjutkan."
-                  : "Belum ada kategori. Minta admin menambahkan kategori."}
-              </p>
-            </Show>
-            <Show when={addingCategory()}>
-              <div class="mt-1 space-y-2 rounded-[8px] border border-line bg-subtle p-3">
-                <Field label="Nama kategori" required error={categoryError()}>
-                  <Input
-                    aria-label="Nama kategori baru"
-                    value={newCategoryName()}
-                    disabled={savingCategory()}
-                    onInput={(event) => {
-                      setNewCategoryName(event.currentTarget.value);
-                      setCategoryError("");
-                    }}
-                  />
-                </Field>
-                <div class="flex justify-end gap-2">
-                  <Button
-                    size="sm"
-                    aria-label="Batal tambah kategori"
-                    disabled={savingCategory()}
-                    onClick={() => {
-                      setAddingCategory(false);
-                      setCategoryError("");
-                      setNewCategoryName("");
-                    }}
-                  >
-                    Batal
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={savingCategory()}
-                    disabled={savingCategory() || saving()}
-                    onClick={() => void submitCategory()}
-                  >
-                    Simpan
-                  </Button>
-                </div>
-              </div>
             </Show>
           </Field>
           <Field

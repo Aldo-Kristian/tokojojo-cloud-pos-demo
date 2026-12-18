@@ -123,6 +123,8 @@ import {
   type WebSuppliersQuery,
   WebTransfersDocument,
   type WebTransfersQuery,
+  WebUpdateCategoryDocument,
+  type WebUpdateCategoryMutation,
   WebUpdateCustomerDocument,
   type WebUpdateCustomerMutation,
   WebUpdateProductDocument,
@@ -144,7 +146,6 @@ import {
   type AddPurchasePaymentInput,
   CashFlowCategory,
   CashFlowType,
-  type CategoryInput,
   type CreateCashFlowInput,
   type CreateOpnameInput,
   type CreateProductInput,
@@ -395,9 +396,6 @@ async function runKeyedCreate<T>(
   }
 }
 
-const CREATE_CATEGORY_CONFLICT_MESSAGE =
-  "Nama kategori sudah dipakai. Gunakan nama lain.";
-
 const CREATE_USER_CONFLICT_MESSAGE =
   "Username sudah dipakai atau pengguna sudah tersimpan dengan password berbeda. Muat ulang daftar pengguna; gunakan username lain atau reset password pengguna yang sudah ada.";
 
@@ -474,30 +472,55 @@ export function createApiRepository(): Repository {
     async createCategory(name: string): Promise<string> {
       const trimmed = name.trim();
       if (!trimmed) throw new Error("Nama kategori wajib diisi.");
-      const input: CategoryInput = { name: trimmed };
-      try {
-        return await runKeyedCreate(
-          "createCategory",
-          input,
-          async (clientRequestId) => {
-            const data = await requestGraphQL<WebCreateCategoryMutation>(
-              WebCreateCategoryDocument,
-              { input: { ...input, clientRequestId } },
-            );
-            return data.createCategory.name;
-          },
-          [() => requestGraphQL<WebCategoriesQuery>(WebCategoriesDocument)],
-        );
-      } catch (error) {
-        if (error instanceof AppError && error.code === "CONFLICT") {
-          throw new AppError(
-            "CONFLICT",
-            CREATE_CATEGORY_CONFLICT_MESSAGE,
-            error.status,
+      const input = { name: trimmed };
+      const refresh = [
+        () => requestGraphQL<WebCategoriesQuery>(WebCategoriesDocument),
+      ];
+      const created = await runKeyedCreate(
+        "createCategory",
+        input,
+        async (clientRequestId) => {
+          const data = await requestGraphQL<WebCreateCategoryMutation>(
+            WebCreateCategoryDocument,
+            { input: { ...input, clientRequestId } },
           );
-        }
-        throw error;
-      }
+          return data.createCategory;
+        },
+        refresh,
+      );
+      return created.name;
+    },
+
+    async renameCategory(
+      currentName: string,
+      newName: string,
+    ): Promise<string> {
+      const current = currentName.trim();
+      const next = newName.trim();
+      if (!next) throw new Error("Nama kategori wajib diisi.");
+      const categories = await requestGraphQL<WebCategoriesQuery>(
+        WebCategoriesDocument,
+      );
+      const category = categories.categories.find(
+        (entry) => entry.name === current,
+      );
+      if (!category) throw new Error("Kategori tidak ditemukan.");
+      const refresh = [
+        () => requestGraphQL<WebCategoriesQuery>(WebCategoriesDocument),
+        () =>
+          requestGraphQL<WebProductsQuery>(WebProductsDocument, {
+            page: { page: 1, pageSize: 100 },
+            sort: { field: "name", direction: "ASC" },
+          }),
+      ];
+      const updated = await runMutationWithRefresh(async () => {
+        const data = await requestGraphQL<WebUpdateCategoryMutation>(
+          WebUpdateCategoryDocument,
+          { id: category.id, input: { name: next } },
+        );
+        return data.updateCategory;
+      }, refresh);
+      return updated.name;
     },
 
     async listCustomers() {
@@ -1401,6 +1424,7 @@ export function createApiRepository(): Repository {
         defaultLocation: apiLocations.locationToApi[
           settingsValue.defaultLocation
         ] as unknown as StockLocation,
+        lowStockGuidance: optionalText(settingsValue.lowStockGuidance),
       };
       const data = await runMutation(() =>
         requestGraphQL<WebUpdateStoreSettingsMutation>(

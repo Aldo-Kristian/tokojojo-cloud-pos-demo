@@ -92,6 +92,15 @@ export type WebCreateCategoryMutation = {
   createCategory: { id: string; name: string };
 };
 
+export type WebUpdateCategoryMutationVariables = Exact<{
+  id: string | number;
+  input: Types.CategoryInput;
+}>;
+
+export type WebUpdateCategoryMutation = {
+  updateCategory: { id: string; name: string };
+};
+
 export type WebStockBalancesQueryVariables = Exact<{
   filter?: Types.StockBalanceFilter | null | undefined;
   page?: Types.PageInput | null | undefined;
@@ -2399,6 +2408,77 @@ export const WebCreateCategoryDocument = {
 } as unknown as DocumentNode<
   WebCreateCategoryMutation,
   WebCreateCategoryMutationVariables
+>;
+export const WebUpdateCategoryDocument = {
+  kind: "Document",
+  definitions: [
+    {
+      kind: "OperationDefinition",
+      operation: "mutation",
+      name: { kind: "Name", value: "WebUpdateCategory" },
+      variableDefinitions: [
+        {
+          kind: "VariableDefinition",
+          variable: { kind: "Variable", name: { kind: "Name", value: "id" } },
+          type: {
+            kind: "NonNullType",
+            type: { kind: "NamedType", name: { kind: "Name", value: "ID" } },
+          },
+        },
+        {
+          kind: "VariableDefinition",
+          variable: {
+            kind: "Variable",
+            name: { kind: "Name", value: "input" },
+          },
+          type: {
+            kind: "NonNullType",
+            type: {
+              kind: "NamedType",
+              name: { kind: "Name", value: "CategoryInput" },
+            },
+          },
+        },
+      ],
+      selectionSet: {
+        kind: "SelectionSet",
+        selections: [
+          {
+            kind: "Field",
+            name: { kind: "Name", value: "updateCategory" },
+            arguments: [
+              {
+                kind: "Argument",
+                name: { kind: "Name", value: "id" },
+                value: {
+                  kind: "Variable",
+                  name: { kind: "Name", value: "id" },
+                },
+              },
+              {
+                kind: "Argument",
+                name: { kind: "Name", value: "input" },
+                value: {
+                  kind: "Variable",
+                  name: { kind: "Name", value: "input" },
+                },
+              },
+            ],
+            selectionSet: {
+              kind: "SelectionSet",
+              selections: [
+                { kind: "Field", name: { kind: "Name", value: "id" } },
+                { kind: "Field", name: { kind: "Name", value: "name" } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<
+  WebUpdateCategoryMutation,
+  WebUpdateCategoryMutationVariables
 >;
 export const WebStockBalancesDocument = {
   kind: "Document",

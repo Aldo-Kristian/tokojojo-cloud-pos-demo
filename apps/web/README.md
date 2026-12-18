@@ -142,6 +142,12 @@ VITE_DATA_SOURCE=mock pnpm --filter @tokojojo/web dev
 The mock remains until #42 is resolved. Removing it is a separate decision and
 is not part of this slice.
 
+## Store settings
+
+The Settings Stok tab edits `lowStockGuidance`, the optional guidance text
+stored by `updateStoreSettings`. The fake non-persisted `lowStockPercent`
+control was removed because the API has no such field.
+
 ## List pagination limit
 
 List queries load every page sequentially, capped at 20 pages × 100 = 2,000
@@ -198,6 +204,12 @@ GraphQL.js, so an unknown field fails the test.
 - The session lasts 60 minutes absolute with no refresh. An active user therefore
   sees the session-expired notice every hour; forms are never re-submitted
   automatically.
+- Admin password reset on the Users page opens a confirmation dialog first.
+  Confirming generates a random temporary password, revokes the target user's
+  sessions and tokens, and shows the temporary password once; cancelling makes
+  no request. Resetting your own account also signs you out after the reset, so
+  the dialog warns first and the temporary password stays visible without
+  triggering a session-expiring refresh.
 - Queries do not retry auth, forbidden, validation, not-found, conflict, or
   origin-rejection errors. Network and 5xx failures retry at most twice with
   backoff. Mutations never retry automatically.
@@ -282,6 +294,7 @@ in `src/data/mutations.ts`:
 
 | Mutation group                             | Invalidates                                                                                                                                              |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| category create/update                     | categories, products                                                                                                                                     |
 | product create/update/active               | products, product detail, low-stock, stock summary, stock balances, dashboard, inventory report                                                          |
 | customer create/update/active              | customers, customer detail, receivables                                                                                                                  |
 | supplier create/update/active              | suppliers, supplier detail, payables                                                                                                                     |
@@ -323,14 +336,17 @@ in `src/data/mutations.ts`:
   changed payload on the same key.
 - `createProduct`, `createCategory`, `createCustomer`, `createSupplier`, and
   `createUser` also send `clientRequestId` from the persisted keyed-intent
-  store. The key is canonicalized from the normalized create input (the
-  trimmed category name for `createCategory`; for `createUser`, the password is
-  excluded so it is never stored in `sessionStorage` or logs). Identical
-  retries after reload reuse the key; the key is released after a successful
-  create or a definite failure (such as `CONFLICT` or `VALIDATION_FAILED`), and
-  kept after an unknown outcome. Logout, session expiry, or a different user
-  clears the store. Duplicate category names are rejected by the API with
-  `CONFLICT`, which the web adapter maps to a clear duplicate-category message.
+  store. The key is canonicalized from the normalized create input (for
+  `createUser`, the password is excluded so it is never stored in
+  `sessionStorage` or logs). Identical retries after reload reuse the key; the
+  key is released after a successful create or a definite failure (such as
+  `CONFLICT` or `VALIDATION_FAILED`), and kept after an unknown outcome.
+  Logout, session expiry, or a different user clears the store.
+- The category manager modal on Products lets OWNER/ADMIN users create
+  categories and rename them. Category names can exist before any product uses
+  them, and product creation requires a real category instead of a fabricated
+  `Lainnya` fallback. Renames refresh both category and product lists, and
+  unknown create/rename outcomes also trigger a refresh before retrying.
 - Other writes (settings/device/session and sale void) have no key. They never
   auto-retry; an unknown outcome refreshes the owning lists before the user
   decides what to do.

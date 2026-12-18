@@ -10,6 +10,61 @@ describe("mock dashboard stock balances", () => {
     vi.resetModules();
   });
 
+  it("starts with the seeded product categories", async () => {
+    const repo = await freshMockRepository();
+    const categories = await repo.listCategories();
+
+    expect(categories).toEqual(expect.arrayContaining(["Sembako", "Minuman"]));
+    expect(categories).toEqual([...new Set(categories)].sort());
+  });
+
+  it("creates and renames categories, updating products and rejecting conflicts", async () => {
+    const repo = await freshMockRepository();
+
+    expect(await repo.createCategory("  Minuman Dingin  ")).toBe(
+      "Minuman Dingin",
+    );
+    expect(await repo.listCategories()).toContain("Minuman Dingin");
+    await expect(repo.createCategory("Minuman Dingin")).rejects.toThrow(
+      "Nama kategori sudah dipakai.",
+    );
+    await expect(repo.createCategory("  ")).rejects.toThrow(
+      "Nama kategori wajib diisi.",
+    );
+
+    expect(await repo.renameCategory("Sembako", "Bahan Pokok")).toBe(
+      "Bahan Pokok",
+    );
+    const categories = await repo.listCategories();
+    expect(categories).toContain("Bahan Pokok");
+    expect(categories).not.toContain("Sembako");
+    const products = await repo.listProducts();
+    expect(products.some((product) => product.category === "Bahan Pokok")).toBe(
+      true,
+    );
+    expect(products.some((product) => product.category === "Sembako")).toBe(
+      false,
+    );
+    await expect(
+      repo.renameCategory("Bahan Pokok", "Minuman Dingin"),
+    ).rejects.toThrow("Nama kategori sudah dipakai.");
+    await expect(repo.renameCategory("Tidak Ada", "Baru")).rejects.toThrow(
+      "Kategori tidak ditemukan.",
+    );
+    await expect(repo.renameCategory("Bahan Pokok", "  ")).rejects.toThrow(
+      "Nama kategori wajib diisi.",
+    );
+  });
+
+  it("rejects saving a product with an unknown category", async () => {
+    const repo = await freshMockRepository();
+    const [first] = await repo.listProducts();
+
+    await expect(
+      repo.saveProduct({ ...first!, category: "Tidak Ada" }),
+    ).rejects.toThrow("Kategori produk tidak ditemukan.");
+  });
+
   it("derives low stock from each product-location balance", async () => {
     const repo = await freshMockRepository();
     const products = await repo.listProducts();
@@ -77,24 +132,5 @@ describe("mock dashboard stock balances", () => {
         summary.stockStatus.menipis +
         summary.stockStatus.habis,
     ).toBe(products.length * 2);
-  });
-});
-
-describe("mock categories", () => {
-  beforeEach(() => {
-    vi.resetModules();
-  });
-
-  it("adds created categories to listCategories and rejects duplicates", async () => {
-    const repo = await freshMockRepository();
-    expect(await repo.listCategories()).not.toContain("Kategori Baru");
-
-    expect(await repo.createCategory("  Kategori Baru  ")).toBe(
-      "Kategori Baru",
-    );
-    expect(await repo.listCategories()).toContain("Kategori Baru");
-    await expect(repo.createCategory("Kategori Baru")).rejects.toThrow(
-      "Nama kategori sudah dipakai. Gunakan nama lain.",
-    );
   });
 });

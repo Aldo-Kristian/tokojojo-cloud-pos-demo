@@ -13,6 +13,7 @@ const REPOSITORY_METHODS = [
   "listProducts",
   "listCategories",
   "createCategory",
+  "renameCategory",
   "saveProduct",
   "setProductActive",
   "listSales",

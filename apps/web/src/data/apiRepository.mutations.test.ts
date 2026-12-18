@@ -540,7 +540,6 @@ describe("keyed stock writes", () => {
   });
 });
 
-// createCategory keyed intent is covered in apiRepository.createIntents.test.ts.
 describe("other web mutations", () => {
   const purchase = (unitCost: number | undefined) => ({
     supplierName: "PT Sumber",
@@ -1012,14 +1011,32 @@ describe("other web mutations", () => {
       receiptSize: "80mm",
       showPrice: true,
       defaultLocation: "WH-BACK",
-      lowStockPercent: 12,
+      lowStockGuidance: "Hubungi gudang.",
     });
     const storeInput = stub.calls.find(
       (call) => operation(call) === "WebUpdateStoreSettings",
     )?.body?.variables?.input as Record<string, unknown>;
+    expect(storeInput).toMatchObject({ lowStockGuidance: "Hubungi gudang." });
     expect(storeInput).not.toHaveProperty("receiptSize");
     expect(storeInput).not.toHaveProperty("showPrice");
     expect(storeInput).not.toHaveProperty("lowStockPercent");
+
+    await api.saveSettings({
+      name: "Toko",
+      tagline: "",
+      address: "",
+      city: "",
+      phone: "",
+      taxId: "",
+      receiptSize: "80mm",
+      showPrice: true,
+      defaultLocation: "WH-BACK",
+      lowStockGuidance: "   ",
+    });
+    const clearedInput = stub.calls
+      .filter((call) => operation(call) === "WebUpdateStoreSettings")
+      .at(-1)?.body?.variables?.input as Record<string, unknown>;
+    expect(clearedInput.lowStockGuidance).toBeNull();
 
     await api.saveReceiptSettings({
       paperSize: "80mm",

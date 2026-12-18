@@ -25,6 +25,7 @@ export const KEYS_AVAILABLE = true;
 
 export type MutationName =
   | "createCategory"
+  | "updateCategory"
   | "createProduct"
   | "updateProduct"
   | "setProductActive"
@@ -60,7 +61,6 @@ export type MutationName =
 
 type KeyFactory = (userId: string | null | undefined) => readonly unknown[];
 
-const categoryKeys: KeyFactory[] = [(userId) => queryKeys.categories(userId)];
 const productKeys: KeyFactory[] = [
   (userId) => queryKeys.products(userId),
   (userId) => [...queryKeys.root(userId), "product"],
@@ -69,6 +69,10 @@ const productKeys: KeyFactory[] = [
   (userId) => queryKeys.stockBalances(userId),
   (userId) => queryKeys.dashboardAll(userId),
   (userId) => queryKeys.inventoryReportAll(userId),
+];
+const categoryKeys: KeyFactory[] = [
+  (userId) => queryKeys.categories(userId),
+  (userId) => queryKeys.products(userId),
 ];
 const customerKeys: KeyFactory[] = [
   (userId) => queryKeys.customers(userId),
@@ -157,6 +161,7 @@ const deviceSessionKeys: KeyFactory[] = [
  */
 export const MUTATION_INVALIDATIONS: Record<MutationName, KeyFactory[]> = {
   createCategory: categoryKeys,
+  updateCategory: categoryKeys,
   createProduct: productKeys,
   updateProduct: productKeys,
   setProductActive: productKeys,

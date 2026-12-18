@@ -48,6 +48,13 @@ mutation WebCreateCategory($input: CategoryInput!) {
   }
 }
 
+mutation WebUpdateCategory($id: ID!, $input: CategoryInput!) {
+  updateCategory(id: $id, input: $input) {
+    id
+    name
+  }
+}
+
 query WebStockBalances(
   $filter: StockBalanceFilter
   $page: PageInput
