@@ -170,6 +170,9 @@ fun ReceiveScreen(
         DraftActions(
             operation = StockDraftOperation.RECEIVE,
             drafts = state.drafts,
+            submittingDraftIds = state.submittingDraftIds,
+            userId = state.userId,
+            deviceId = state.deviceId,
             onResend = onResendDraft,
             onEdit = onEditDraft,
             onDiscard = onDiscardDraft,

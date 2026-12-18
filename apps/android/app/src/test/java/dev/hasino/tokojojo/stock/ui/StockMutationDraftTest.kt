@@ -15,10 +15,14 @@ import dev.hasino.tokojojo.stock.data.FakeStockServerRepository
 import dev.hasino.tokojojo.stock.data.Location
 import dev.hasino.tokojojo.stock.data.MockStockRepository
 import dev.hasino.tokojojo.stock.data.OpnameItem
+import dev.hasino.tokojojo.stock.data.Receipt
 import dev.hasino.tokojojo.stock.data.ReceiveLine
+import dev.hasino.tokojojo.stock.data.ReceiveStockItemRequest
+import dev.hasino.tokojojo.stock.data.ReceiveStockRequest
 import dev.hasino.tokojojo.stock.data.StockDraft
 import dev.hasino.tokojojo.stock.data.StockDraftInFlightRegistry
 import dev.hasino.tokojojo.stock.data.StockDraftOperation
+import dev.hasino.tokojojo.stock.data.StockDraftPayloadCodec
 import dev.hasino.tokojojo.stock.data.StockDraftState
 import dev.hasino.tokojojo.stock.data.StockDraftStep
 import dev.hasino.tokojojo.stock.data.StockRepository
@@ -26,6 +30,7 @@ import dev.hasino.tokojojo.stock.data.StockResult
 import dev.hasino.tokojojo.stock.data.StockSession
 import dev.hasino.tokojojo.stock.data.StockWire
 import dev.hasino.tokojojo.stock.data.TransferLine
+import dev.hasino.tokojojo.stock.data.parseQuantity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1429,6 +1434,652 @@ class StockMutationDraftTest {
             )
         }
 
+    @Test
+    fun `offline receive adjust transfer opname persist DRAFT and survive view model recreation`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+            vm.setConnection(ConnectionState.OFFLINE)
+
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-OFFLINE",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", BigDecimal.ONE, 64_200)),
+            )
+            vm.submitAdjustment("PRD-003", Location.STORE, BigDecimal("83"), "Kemasan sobek")
+            assertTrue(
+                vm.createTransfer(
+                    Location.WAREHOUSE,
+                    Location.STORE,
+                    listOf(TransferLine("PRD-001", "U-001", BigDecimal.ONE)),
+                ),
+            )
+            assertTrue(
+                vm.createOpname(
+                    Location.WAREHOUSE,
+                    listOf(OpnameItem("PRD-001", BigDecimal("45"), BigDecimal("44"))),
+                ),
+            )
+            advanceUntilIdle()
+
+            assertEquals(4, drafts.drafts.size)
+            assertEquals(4, vm.uiState.value.drafts.size)
+            assertEquals(
+                setOf(
+                    StockDraftOperation.RECEIVE,
+                    StockDraftOperation.ADJUST,
+                    StockDraftOperation.TRANSFER_CREATE,
+                    StockDraftOperation.OPNAME_CREATE,
+                ),
+                drafts.drafts.values
+                    .map { it.operation }
+                    .toSet(),
+            )
+            assertTrue(drafts.drafts.values.all { it.state == StockDraftState.DRAFT })
+            assertTrue(repository.sentOperations.isEmpty())
+
+            val recreated = viewModel(this, repository, drafts)
+            recreated.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            assertEquals(4, recreated.uiState.value.drafts.size)
+            assertTrue(
+                recreated.uiState.value.drafts
+                    .all { it.state == StockDraftState.DRAFT },
+            )
+            assertTrue(drafts.drafts.values.all { it.state == StockDraftState.DRAFT })
+        }
+
+    @Test
+    fun `resend draft offline keeps DRAFT and emits clear message without request`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+            vm.setConnection(ConnectionState.OFFLINE)
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-OFFLINE-RESEND",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", BigDecimal.ONE, 64_200)),
+            )
+            advanceUntilIdle()
+            val draft = drafts.drafts.values.single()
+
+            vm.resendDraft(draft.localDraftId)
+            advanceUntilIdle()
+
+            assertEquals(1, drafts.drafts.size)
+            assertEquals(StockDraftState.DRAFT, drafts.drafts.getValue(draft.localDraftId).state)
+            assertEquals(0, repository.receiveCalls)
+            val message =
+                vm.uiState.value.message
+                    .orEmpty()
+            assertTrue(message.contains("offline", ignoreCase = true))
+            assertTrue(message.contains("tersimpan"))
+        }
+
+    @Test
+    fun `resend draft online sends stored key and payload for all operations`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+            vm.setConnection(ConnectionState.OFFLINE)
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-ONLINE-RESEND",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", BigDecimal.ONE, 64_200)),
+            )
+            vm.submitAdjustment("PRD-003", Location.STORE, BigDecimal("83"), "Kemasan sobek")
+            assertTrue(
+                vm.createTransfer(
+                    Location.WAREHOUSE,
+                    Location.STORE,
+                    listOf(TransferLine("PRD-001", "U-001", BigDecimal.ONE)),
+                ),
+            )
+            assertTrue(
+                vm.createOpname(
+                    Location.WAREHOUSE,
+                    listOf(OpnameItem("PRD-001", BigDecimal("45"), BigDecimal("44"))),
+                ),
+            )
+            advanceUntilIdle()
+            val before = drafts.drafts.values.associateBy { it.operation }
+            val payloads = before.mapValues { it.value.payloadJson }
+
+            vm.setConnection(ConnectionState.ONLINE)
+            before.values.forEach { vm.resendDraft(it.localDraftId) }
+            advanceUntilIdle()
+
+            val after = drafts.drafts.values.associateBy { it.operation }
+            for ((operation, original) in before) {
+                val current = after.getValue(operation)
+                assertEquals(StockDraftState.SENT, current.state)
+                assertEquals(original.clientRequestId, current.clientRequestId)
+                assertEquals(payloads[operation], current.payloadJson)
+            }
+            assertEquals(1, repository.sentOperations.count { it == "receiveStock" })
+            assertEquals(1, repository.sentOperations.count { it == "adjustStock" })
+            assertEquals(1, repository.sentOperations.count { it == "createTransfer" })
+            assertEquals(1, repository.sentOperations.count { it == "createOpname" })
+            assertEquals(2, repository.sentOperations.count { it == "submitOpname" })
+            assertEquals(before.getValue(StockDraftOperation.RECEIVE).clientRequestId, repository.lastReceiveRequest?.clientRequestId)
+            assertEquals(before.getValue(StockDraftOperation.ADJUST).clientRequestId, repository.lastAdjustRequest?.clientRequestId)
+            assertEquals(
+                before.getValue(StockDraftOperation.TRANSFER_CREATE).clientRequestId,
+                repository.lastTransferRequest?.clientRequestId,
+            )
+            assertEquals(
+                before.getValue(StockDraftOperation.OPNAME_CREATE).clientRequestId,
+                repository.lastOpnameRequest?.clientRequestId,
+            )
+            assertEquals(StockDraftStep.SUBMIT, after.getValue(StockDraftOperation.ADJUST).step)
+            assertNotNull(after.getValue(StockDraftOperation.ADJUST).resultId)
+            assertEquals(StockDraftStep.SUBMIT, after.getValue(StockDraftOperation.OPNAME_CREATE).step)
+            assertNotNull(after.getValue(StockDraftOperation.OPNAME_CREATE).resultId)
+        }
+
+    @Test
+    fun `submit with matching DRAFT resends old draft after normalizing quantity`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val stored =
+                receivePayload(
+                    clientRequestId = "key-norm",
+                    reference = "INV-NORM",
+                    qty = "1.5",
+                    notes = "catatan",
+                )
+            drafts.save(
+                draft(
+                    "draft-norm",
+                    "key-norm",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(stored),
+                ).copy(notes = "catatan"),
+            )
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-NORM",
+                notes = "catatan",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", requireNotNull(parseQuantity("1,5")), 64_200)),
+            )
+            advanceUntilIdle()
+
+            val surviving = drafts.drafts.values.single()
+            assertEquals("draft-norm", surviving.localDraftId)
+            assertEquals("key-norm", surviving.clientRequestId)
+            assertEquals(StockDraftState.SENT, surviving.state)
+            assertEquals(1, repository.receiveCalls)
+            assertEquals("key-norm", repository.lastReceiveRequest?.clientRequestId)
+        }
+
+    @Test
+    fun `submit with different payload while DRAFT exists is blocked and mentions stored draft`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+            vm.setConnection(ConnectionState.OFFLINE)
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-DIFF",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", BigDecimal.ONE, 64_200)),
+            )
+            advanceUntilIdle()
+            val original = drafts.drafts.values.single()
+            vm.setConnection(ConnectionState.ONLINE)
+
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-DIFF",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", BigDecimal("2"), 64_200)),
+            )
+            advanceUntilIdle()
+
+            assertEquals(1, drafts.drafts.size)
+            val surviving = drafts.drafts.values.single()
+            assertEquals(original.localDraftId, surviving.localDraftId)
+            assertEquals(original.clientRequestId, surviving.clientRequestId)
+            assertEquals(StockDraftState.DRAFT, surviving.state)
+            assertEquals(0, repository.receiveCalls)
+            assertTrue(
+                vm.uiState.value.message
+                    .orEmpty()
+                    .contains("tersimpan"),
+            )
+        }
+
+    @Test
+    fun `discard DRAFT removes only selected draft`() =
+        runTest {
+            val drafts = FakeStockDraftStore()
+            drafts.save(draft("draft-1", "key-1", StockDraftState.DRAFT))
+            drafts.save(draft("draft-2", "key-2", StockDraftState.DRAFT))
+            val vm = viewModel(this, drafts = drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.discardDraft("draft-1")
+            advanceUntilIdle()
+
+            assertEquals(setOf("draft-2"), drafts.drafts.keys)
+            assertEquals(1, vm.uiState.value.drafts.size)
+            assertEquals("Draft dibuang.", vm.uiState.value.message)
+        }
+
+    @Test
+    fun `double resend and concurrent submit use the guard and only mark the target draft`() =
+        runTest {
+            val delegate = FakeStockServerRepository()
+            val repository = GatedReceiveRepository(delegate)
+            val drafts = FakeStockDraftStore()
+            val firstPayload = receivePayload("key-1", "INV-1", qty = "1.000")
+            val secondPayload = receivePayload("key-2", "INV-2", qty = "2.000")
+            drafts.save(
+                draft(
+                    "draft-1",
+                    "key-1",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(firstPayload),
+                ),
+            )
+            drafts.save(
+                draft(
+                    "draft-2",
+                    "key-2",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(secondPayload),
+                ),
+            )
+            val vm =
+                StockViewModel(
+                    scope = this,
+                    repository = repository,
+                    draftStore = drafts,
+                    authRepository = FakeAuthRepository(),
+                    delayMillis = 0,
+                )
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.resendDraft("draft-1")
+            vm.resendDraft("draft-1")
+            assertTrue(StockDraftOperation.RECEIVE in vm.uiState.value.submittingOperations)
+            assertEquals(setOf("draft-1"), vm.uiState.value.submittingDraftIds)
+            vm.resendDraft("draft-2")
+            assertEquals(setOf("draft-1"), vm.uiState.value.submittingDraftIds)
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-1",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", BigDecimal.ONE, 64_200)),
+            )
+            assertEquals(2, drafts.drafts.size)
+            runCurrent()
+            assertEquals(setOf("draft-1"), vm.uiState.value.submittingDraftIds)
+            assertEquals(StockDraftState.SENDING, drafts.drafts.getValue("draft-1").state)
+
+            repository.gate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(1, delegate.receiveCalls)
+            assertEquals(StockDraftState.SENT, drafts.drafts.getValue("draft-1").state)
+            assertEquals(StockDraftState.DRAFT, drafts.drafts.getValue("draft-2").state)
+            assertTrue(
+                vm.uiState.value.submittingDraftIds
+                    .isEmpty(),
+            )
+            assertTrue(
+                vm.uiState.value.submittingOperations
+                    .isEmpty(),
+            )
+
+            delegate.receiveError = AppError.ValidationFailed
+            vm.resendDraft("draft-2")
+            advanceUntilIdle()
+
+            assertEquals(StockDraftState.REJECTED, drafts.drafts.getValue("draft-2").state)
+            assertEquals(2, delegate.receiveCalls)
+            assertTrue(
+                vm.uiState.value.submittingDraftIds
+                    .isEmpty(),
+            )
+            assertTrue(
+                vm.uiState.value.submittingOperations
+                    .isEmpty(),
+            )
+        }
+
+    @Test
+    fun `resend DRAFT failure maps unknown and validation outcomes without changing key`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val timeoutPayload = receivePayload("key-timeout", "INV-TO", qty = "1.000")
+            val invalidPayload = receivePayload("key-invalid", "INV-IN", qty = "2.000")
+            drafts.save(
+                draft(
+                    "draft-timeout",
+                    "key-timeout",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(timeoutPayload),
+                ),
+            )
+            drafts.save(
+                draft(
+                    "draft-invalid",
+                    "key-invalid",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(invalidPayload),
+                ),
+            )
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            repository.receiveError = AppError.Unknown()
+            vm.resendDraft("draft-timeout")
+            advanceUntilIdle()
+            val unknown = drafts.drafts.getValue("draft-timeout")
+            assertEquals(StockDraftState.UNKNOWN_OUTCOME, unknown.state)
+            assertEquals("key-timeout", unknown.clientRequestId)
+            assertEquals(StockDraftPayloadCodec.encode(timeoutPayload), unknown.payloadJson)
+            assertEquals(1, repository.receiveCalls)
+
+            repository.receiveError = null
+            vm.resendDraft("draft-timeout")
+            advanceUntilIdle()
+            assertEquals(StockDraftState.SENT, drafts.drafts.getValue("draft-timeout").state)
+            assertEquals(2, repository.receiveCalls)
+            assertEquals("key-timeout", repository.lastReceiveRequest?.clientRequestId)
+
+            repository.receiveError = AppError.ValidationFailed
+            vm.resendDraft("draft-invalid")
+            advanceUntilIdle()
+            val rejected = drafts.drafts.getValue("draft-invalid")
+            assertEquals(StockDraftState.REJECTED, rejected.state)
+            assertEquals("VALIDATION_FAILED", rejected.lastErrorCode)
+            assertEquals("key-invalid", rejected.clientRequestId)
+            assertEquals(3, repository.receiveCalls)
+        }
+
+    @Test
+    fun `UNKNOWN OUTCOME and REJECTED drafts keep existing behavior`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val unknownPayload = receivePayload("key-unknown", "INV-UNKNOWN", qty = "1.000")
+            val rejectedPayload =
+                AdjustStockRequest(
+                    clientRequestId = "key-rejected",
+                    location = "STORE",
+                    productId = "PRD-003",
+                    physicalQty = "83.000",
+                    systemQty = "85.000",
+                    reason = "Kemasan sobek",
+                )
+            drafts.save(
+                draft(
+                    "draft-unknown",
+                    "key-unknown",
+                    StockDraftState.UNKNOWN_OUTCOME,
+                    payloadJson = StockDraftPayloadCodec.encode(unknownPayload),
+                ),
+            )
+            drafts.save(
+                draft(
+                    "draft-rejected",
+                    "key-rejected",
+                    StockDraftState.REJECTED,
+                    StockDraftOperation.ADJUST,
+                    payloadJson = StockDraftPayloadCodec.encode(rejectedPayload),
+                ),
+            )
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.submitReceipt(
+                supplierId = "SUP-01",
+                reference = "INV-OTHER",
+                notes = "",
+                lines = listOf(ReceiveLine("PRD-001", "U-001", BigDecimal("2"), 64_200)),
+            )
+            advanceUntilIdle()
+            assertEquals(2, drafts.drafts.size)
+            assertEquals(0, repository.receiveCalls)
+            val message =
+                vm.uiState.value.message
+                    .orEmpty()
+            assertTrue(message.contains("belum diketahui"))
+            assertTrue(message.contains("tersimpan"))
+
+            vm.submitAdjustment("PRD-003", Location.STORE, BigDecimal("83"), "Kemasan sobek")
+            advanceUntilIdle()
+            assertEquals(3, drafts.drafts.size)
+            val rejected = drafts.drafts.getValue("draft-rejected")
+            assertEquals(StockDraftState.REJECTED, rejected.state)
+            assertEquals("key-rejected", rejected.clientRequestId)
+            val sentAdjust =
+                drafts.drafts.values.first {
+                    it.operation == StockDraftOperation.ADJUST &&
+                        it.localDraftId != "draft-rejected" &&
+                        it.state == StockDraftState.SENT
+                }
+            assertNotEquals("key-rejected", sentAdjust.clientRequestId)
+            assertEquals(1, repository.sentOperations.count { it == "adjustStock" })
+            assertEquals(1, repository.sentOperations.count { it == "submitOpname" })
+        }
+
+    @Test
+    fun `submit adjustment with matching SUBMIT draft submits existing opname only`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val created =
+                (
+                    repository.adjustStock(
+                        StockSession("user-1", "device-1", "WAREHOUSE"),
+                        AdjustStockRequest("seed-adjust-submit", "STORE", "PRD-003", "83.000", "85.000", "Kemasan sobek"),
+                    ) as StockResult.Success
+                ).data
+            val payload =
+                AdjustStockRequest(
+                    clientRequestId = "key-adjust-submit",
+                    location = "STORE",
+                    productId = "PRD-003",
+                    physicalQty = "83.000",
+                    systemQty = "85.000",
+                    reason = "Kemasan sobek",
+                )
+            val drafts = FakeStockDraftStore()
+            drafts.save(
+                draft(
+                    "adjust-submit-draft",
+                    "key-adjust-submit",
+                    StockDraftState.UNKNOWN_OUTCOME,
+                    StockDraftOperation.ADJUST,
+                    StockDraftStep.SUBMIT,
+                    payloadJson = StockDraftPayloadCodec.encode(payload),
+                    resultId = created.id,
+                ).copy(resultNumber = created.number),
+            )
+            val adjustmentsBefore = repository.adjustments.size
+            val opnamesBefore = repository.opnames.size
+            repository.sentOperations.clear()
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            vm.submitAdjustment("PRD-003", Location.STORE, BigDecimal("83"), "Kemasan sobek")
+            advanceUntilIdle()
+
+            assertEquals(listOf("submitOpname"), repository.sentOperations)
+            assertEquals(adjustmentsBefore, repository.adjustments.size)
+            assertEquals(opnamesBefore, repository.opnames.size)
+            assertEquals(1, drafts.drafts.size)
+            val sent = drafts.drafts.values.single()
+            assertEquals(StockDraftState.SENT, sent.state)
+            assertEquals(StockDraftStep.SUBMIT, sent.step)
+            assertEquals(created.id, sent.resultId)
+            assertEquals("key-adjust-submit", sent.clientRequestId)
+        }
+
+    @Test
+    fun `create opname with matching SUBMIT draft submits existing opname only`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val created =
+                (
+                    repository.createOpname(
+                        StockSession("user-1", "device-1", "WAREHOUSE"),
+                        CreateOpnameRequest(
+                            "seed-opname-submit",
+                            "WAREHOUSE",
+                            listOf(CreateOpnameItemRequest("PRD-001", "44.000")),
+                        ),
+                    ) as StockResult.Success
+                ).data
+            val payload =
+                CreateOpnameRequest(
+                    clientRequestId = "key-opname-submit",
+                    location = "WAREHOUSE",
+                    items = listOf(CreateOpnameItemRequest("PRD-001", "44.000")),
+                )
+            val drafts = FakeStockDraftStore()
+            drafts.save(
+                draft(
+                    "opname-submit-draft",
+                    "key-opname-submit",
+                    StockDraftState.UNKNOWN_OUTCOME,
+                    StockDraftOperation.OPNAME_CREATE,
+                    StockDraftStep.SUBMIT,
+                    payloadJson = StockDraftPayloadCodec.encode(payload),
+                    resultId = created.id,
+                ).copy(resultNumber = created.number),
+            )
+            val adjustmentsBefore = repository.adjustments.size
+            val opnamesBefore = repository.opnames.size
+            repository.sentOperations.clear()
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            assertFalse(
+                vm.createOpname(
+                    Location.WAREHOUSE,
+                    listOf(OpnameItem("PRD-001", BigDecimal("45"), BigDecimal("44"))),
+                ),
+            )
+            advanceUntilIdle()
+
+            assertEquals(listOf("submitOpname"), repository.sentOperations)
+            assertEquals(adjustmentsBefore, repository.adjustments.size)
+            assertEquals(opnamesBefore, repository.opnames.size)
+            assertEquals(1, drafts.drafts.size)
+            val sent = drafts.drafts.values.single()
+            assertEquals(StockDraftState.SENT, sent.state)
+            assertEquals(StockDraftStep.SUBMIT, sent.step)
+            assertEquals(created.id, sent.resultId)
+            assertEquals("key-opname-submit", sent.clientRequestId)
+        }
+
+    @Test
+    fun `drafts from another user or device are not visible or resent after switch`() =
+        runTest {
+            val repository = FakeStockServerRepository()
+            val drafts = FakeStockDraftStore()
+            val ownPayload = receivePayload("key-own", "INV-OWN")
+            drafts.save(
+                draft(
+                    "draft-own",
+                    "key-own",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(ownPayload),
+                ),
+            )
+            drafts.save(
+                draft(
+                    "draft-other-user",
+                    "key-other-user",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(receivePayload("key-other-user", "INV-OTHER-USER")),
+                ).copy(userId = "user-2"),
+            )
+            drafts.save(
+                draft(
+                    "draft-other-device",
+                    "key-other-device",
+                    StockDraftState.DRAFT,
+                    payloadJson = StockDraftPayloadCodec.encode(receivePayload("key-other-device", "INV-OTHER-DEVICE")),
+                ).copy(deviceId = "device-2"),
+            )
+            val vm = viewModel(this, repository, drafts)
+            vm.login("gudang", "tokojojo123")
+            advanceUntilIdle()
+
+            assertEquals(
+                listOf("draft-own"),
+                vm.uiState.value.drafts
+                    .map { it.localDraftId },
+            )
+            assertEquals(setOf("draft-own"), drafts.drafts.keys)
+            vm.resendDraft("draft-other-user")
+            vm.resendDraft("draft-other-device")
+            advanceUntilIdle()
+            assertEquals(0, repository.receiveCalls)
+
+            vm.confirmLogout(keepDrafts = true)
+            advanceUntilIdle()
+            vm.login("admin", "tokojojo123")
+            advanceUntilIdle()
+
+            assertEquals(
+                emptyList<String>(),
+                vm.uiState.value.drafts
+                    .map { it.localDraftId },
+            )
+            assertEquals(0, drafts.drafts.size)
+            vm.resendDraft("draft-own")
+            advanceUntilIdle()
+            assertEquals(0, repository.receiveCalls)
+        }
+
+    private fun receivePayload(
+        clientRequestId: String,
+        reference: String,
+        qty: String = "1.000",
+        unitCost: String = "64200.00",
+        notes: String? = null,
+    ) = ReceiveStockRequest(
+        clientRequestId = clientRequestId,
+        supplierId = "SUP-01",
+        supplierInvoiceNo = reference,
+        location = "WAREHOUSE",
+        notes = notes,
+        items = listOf(ReceiveStockItemRequest("PRD-001", "U-001", qty, unitCost)),
+    )
+
     private fun draft(
         localDraftId: String,
         clientRequestId: String,
@@ -1467,5 +2118,19 @@ private class GatedAdjustRepository(
         val gate = gates.getOrNull(calls++)
         if (gate != null) withContext(NonCancellable) { gate.await() }
         return delegate.adjustStock(session, request)
+    }
+}
+
+private class GatedReceiveRepository(
+    private val delegate: FakeStockServerRepository = FakeStockServerRepository(),
+) : StockRepository by delegate {
+    val gate = CompletableDeferred<Unit>()
+
+    override suspend fun receiveStock(
+        session: StockSession,
+        request: ReceiveStockRequest,
+    ): StockResult<Receipt> {
+        withContext(NonCancellable) { gate.await() }
+        return delegate.receiveStock(session, request)
     }
 }

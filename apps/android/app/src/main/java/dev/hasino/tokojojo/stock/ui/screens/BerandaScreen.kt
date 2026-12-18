@@ -55,6 +55,11 @@ import dev.hasino.tokojojo.stock.ui.theme.Dimens
 import dev.hasino.tokojojo.stock.ui.theme.LocalTokoColors
 import dev.hasino.tokojojo.stock.ui.theme.PlusJakarta
 
+internal fun draftNeedsAttention(draft: dev.hasino.tokojojo.stock.data.StockDraft): Boolean =
+    draft.state == StockDraftState.DRAFT ||
+        draft.state == StockDraftState.UNKNOWN_OUTCOME ||
+        draft.state == StockDraftState.REJECTED
+
 @Composable
 fun BerandaScreen(
     state: StockUiState,
@@ -68,10 +73,7 @@ fun BerandaScreen(
     val lowStock = state.lowStock.map { it.product.toUiProduct() }.distinctBy { it.id }
     val priority = lowStock.take(3)
     val stockValue = state.stockSummary?.totalValue
-    val draftAttention =
-        state.drafts.count {
-            it.state == StockDraftState.UNKNOWN_OUTCOME || it.state == StockDraftState.REJECTED
-        }
+    val draftAttention = state.drafts.count(::draftNeedsAttention)
 
     if (state.loading && state.products.isEmpty()) {
         BerandaSkeleton()
@@ -107,7 +109,7 @@ fun BerandaScreen(
                 item {
                     InfoBanner(
                         title = "Draft perlu perhatian",
-                        body = "$draftAttention draft menunggu kirim ulang atau edit. Buka layar operasinya.",
+                        body = "$draftAttention draft belum terkirim atau perlu ditinjau. Buka layar operasinya.",
                         tone = BannerTone.WARNING,
                     )
                 }

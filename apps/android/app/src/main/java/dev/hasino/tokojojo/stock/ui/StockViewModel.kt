@@ -57,6 +57,7 @@ import dev.hasino.tokojojo.stock.data.Transfer
 import dev.hasino.tokojojo.stock.data.TransferLine
 import dev.hasino.tokojojo.stock.data.TransferQuery
 import dev.hasino.tokojojo.stock.data.UserSession
+import dev.hasino.tokojojo.stock.data.parseQuantity
 import dev.hasino.tokojojo.stock.data.toUiProduct
 import dev.hasino.tokojojo.stock.data.transferBaseQuantity
 import kotlinx.coroutines.CancellationException
@@ -71,6 +72,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.math.RoundingMode
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -79,6 +81,8 @@ import java.util.UUID
 
 data class StockUiState(
     val session: UserSession? = null,
+    val userId: String? = null,
+    val deviceId: String? = null,
     val device: DeviceInfo = DeviceInfo("Pixel 8 · Android 16", DeviceStatus.APPROVED, "24 Nov 2026, 14:30 WIB"),
     val connection: ConnectionState = ConnectionState.ONLINE,
     val loginLoading: Boolean = false,
@@ -94,6 +98,7 @@ data class StockUiState(
     val drafts: List<StockDraft> = emptyList(),
     val submittingOperations: Set<StockDraftOperation> = emptySet(),
     val submittingTransferIds: Set<String> = emptySet(),
+    val submittingDraftIds: Set<String> = emptySet(),
     val canWriteStock: Boolean = false,
     val logoutPrompt: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -153,6 +158,7 @@ class StockViewModel(
 
     private val mutationGuardLock = Any()
     private val activeMutationGuards = mutableMapOf<MutationGuardKey, Any>()
+    private val activeDraftTokens = mutableMapOf<String, Any>()
 
     private var consecutiveSigningFailures: Int = 0
 
@@ -336,6 +342,8 @@ class StockViewModel(
                     ),
                 device =
                     result.device.toDeviceInfo(),
+                userId = result.user.id,
+                deviceId = result.deviceId,
                 loginLoading = false,
                 loginError = null,
                 products = emptyList(),
@@ -348,6 +356,7 @@ class StockViewModel(
                 drafts = emptyList(),
                 submittingOperations = emptySet(),
                 submittingTransferIds = emptySet(),
+                submittingDraftIds = emptySet(),
                 canWriteStock = false,
                 logoutPrompt = false,
                 receiveDraft = null,
@@ -367,10 +376,13 @@ class StockViewModel(
         device: DeviceInfo? = null,
     ) {
         clearMutationGuards()
+        val session = authSession
         _uiState.update {
             it.copy(
                 session = user,
                 device = device ?: it.device,
+                userId = session?.user?.id,
+                deviceId = session?.device?.id,
                 loginLoading = false,
                 loginError = null,
                 products = repository.products,
@@ -383,6 +395,7 @@ class StockViewModel(
                 drafts = emptyList(),
                 submittingOperations = emptySet(),
                 submittingTransferIds = emptySet(),
+                submittingDraftIds = emptySet(),
                 canWriteStock = user.role in STOCK_WRITE_ROLES && (device ?: it.device).status == DeviceStatus.APPROVED,
                 logoutPrompt = false,
                 receiveDraft = null,
@@ -395,7 +408,7 @@ class StockViewModel(
                 catalogTotal = null,
             )
         }
-        val session = authSession ?: return
+        if (session == null) return
         workScope.launch {
             draftStore.recoverSending()
             draftStore.wipeExcept(session.user.id, session.device.id)
@@ -408,6 +421,8 @@ class StockViewModel(
         _uiState.update {
             it.copy(
                 session = null,
+                userId = null,
+                deviceId = null,
                 products = emptyList(),
                 movements = emptyMap(),
                 suppliers = emptyList(),
@@ -418,6 +433,7 @@ class StockViewModel(
                 drafts = emptyList(),
                 submittingOperations = emptySet(),
                 submittingTransferIds = emptySet(),
+                submittingDraftIds = emptySet(),
                 canWriteStock = false,
                 logoutPrompt = false,
                 receiveDraft = null,
@@ -1417,6 +1433,7 @@ class StockViewModel(
         synchronized(mutationGuardLock) {
             if (activeMutationGuards[guard.key] === guard.token) {
                 activeMutationGuards.remove(guard.key)
+                activeDraftTokens.entries.removeAll { it.value === guard.token }
                 publishMutationGuardsLocked()
             }
         }
@@ -1424,8 +1441,9 @@ class StockViewModel(
 
     private fun clearMutationGuards() {
         synchronized(mutationGuardLock) {
-            if (activeMutationGuards.isNotEmpty()) {
+            if (activeMutationGuards.isNotEmpty() || activeDraftTokens.isNotEmpty()) {
                 activeMutationGuards.clear()
+                activeDraftTokens.clear()
                 publishMutationGuardsLocked()
             }
         }
@@ -1442,10 +1460,12 @@ class StockViewModel(
                 .filterIsInstance<MutationGuardKey.TransferAction>()
                 .map { it.id }
                 .toSet()
+        val draftIds = activeDraftTokens.keys.toSet()
         _uiState.update {
             it.copy(
                 submittingOperations = operations,
                 submittingTransferIds = transferIds,
+                submittingDraftIds = draftIds,
             )
         }
     }
@@ -1483,13 +1503,23 @@ class StockViewModel(
             _uiState.update { it.copy(message = "Draft operasi ini masih dikirim. Tunggu hasilnya.") }
             return true
         }
-        val unknown = drafts.firstOrNull { it.state == StockDraftState.UNKNOWN_OUTCOME } ?: return false
-        if (samePayload(unknown)) {
+        val pending =
+            drafts.firstOrNull { it.state == StockDraftState.UNKNOWN_OUTCOME }
+                ?: drafts.firstOrNull { it.state == StockDraftState.DRAFT }
+                ?: return false
+        if (samePayload(pending)) {
             _uiState.update { it.copy(message = "Draft yang sama dikirim ulang.") }
-            resendDraft(unknown.localDraftId)
+            resendDraft(pending.localDraftId)
         } else {
             _uiState.update {
-                it.copy(message = "Ada draft dengan hasil belum diketahui. Kirim ulang atau buang draft itu dulu.")
+                it.copy(
+                    message =
+                        if (pending.state == StockDraftState.UNKNOWN_OUTCOME) {
+                            "Ada draft tersimpan dengan hasil belum diketahui. Kirim ulang atau buang draft itu dulu."
+                        } else {
+                            "Ada draft yang masih tersimpan. Kirim ulang atau buang draft itu dulu."
+                        },
+                )
             }
         }
         return true
@@ -1499,29 +1529,37 @@ class StockViewModel(
         draft: StockDraft,
         request: ReceiveStockRequest,
     ): Boolean =
-        StockDraftPayloadCodec.decode<ReceiveStockRequest>(draft.payloadJson).copy(clientRequestId = "") ==
-            request.copy(clientRequestId = "")
+        runCatching {
+            StockDraftPayloadCodec.decode<ReceiveStockRequest>(draft.payloadJson).normalizedForCompare() ==
+                request.normalizedForCompare()
+        }.getOrDefault(false)
 
     private fun sameAdjustPayload(
         draft: StockDraft,
         request: AdjustStockRequest,
     ): Boolean =
-        StockDraftPayloadCodec.decode<AdjustStockRequest>(draft.payloadJson).copy(clientRequestId = "") ==
-            request.copy(clientRequestId = "")
+        runCatching {
+            StockDraftPayloadCodec.decode<AdjustStockRequest>(draft.payloadJson).normalizedForCompare() ==
+                request.normalizedForCompare()
+        }.getOrDefault(false)
 
     private fun sameTransferPayload(
         draft: StockDraft,
         request: CreateTransferRequest,
     ): Boolean =
-        StockDraftPayloadCodec.decode<CreateTransferRequest>(draft.payloadJson).copy(clientRequestId = "") ==
-            request.copy(clientRequestId = "")
+        runCatching {
+            StockDraftPayloadCodec.decode<CreateTransferRequest>(draft.payloadJson).normalizedForCompare() ==
+                request.normalizedForCompare()
+        }.getOrDefault(false)
 
     private fun sameOpnamePayload(
         draft: StockDraft,
         request: CreateOpnameRequest,
     ): Boolean =
-        StockDraftPayloadCodec.decode<CreateOpnameRequest>(draft.payloadJson).copy(clientRequestId = "") ==
-            request.copy(clientRequestId = "")
+        runCatching {
+            StockDraftPayloadCodec.decode<CreateOpnameRequest>(draft.payloadJson).normalizedForCompare() ==
+                request.normalizedForCompare()
+        }.getOrDefault(false)
 
     fun resendDraft(localDraftId: String) {
         val draft = _uiState.value.drafts.firstOrNull { it.localDraftId == localDraftId } ?: return
@@ -1532,7 +1570,7 @@ class StockViewModel(
             return
         }
         if (_uiState.value.connection != ConnectionState.ONLINE) {
-            _uiState.update { it.copy(message = "Draft akan dikirim saat online.") }
+            _uiState.update { it.copy(message = "Masih offline. Draft tetap tersimpan dan belum dikirim.") }
             return
         }
         val guard = acquireMutationGuard(guardKey) ?: return
@@ -1546,6 +1584,12 @@ class StockViewModel(
         guard: MutationGuard,
         block: suspend () -> Unit,
     ) {
+        synchronized(mutationGuardLock) {
+            if (activeMutationGuards[guard.key] === guard.token) {
+                activeDraftTokens[localDraftId] = guard.token
+                publishMutationGuardsLocked()
+            }
+        }
         val job =
             try {
                 workScope.launch {
@@ -2087,6 +2131,50 @@ private fun AppError.code(): String =
         AppError.DeviceKeySigning -> "DEVICE_KEY_SIGNING"
         is AppError.Unknown -> code ?: "UNKNOWN"
     }
+
+private fun normalizeQuantityForPayloadComparison(raw: String): String =
+    parseQuantity(raw, allowZero = true)?.let(StockWire::quantity) ?: raw.trim()
+
+private fun normalizeMoneyForPayloadComparison(raw: String): String =
+    raw
+        .trim()
+        .toBigDecimalOrNull()
+        ?.setScale(2, RoundingMode.HALF_UP)
+        ?.toPlainString() ?: raw.trim()
+
+private fun ReceiveStockRequest.normalizedForCompare(): ReceiveStockRequest =
+    copy(
+        clientRequestId = "",
+        supplierInvoiceNo = supplierInvoiceNo?.trim()?.takeIf { it.isNotEmpty() },
+        notes = notes?.trim()?.takeIf { it.isNotEmpty() },
+        items =
+            items.map {
+                it.copy(
+                    qty = normalizeQuantityForPayloadComparison(it.qty),
+                    unitCost = normalizeMoneyForPayloadComparison(it.unitCost),
+                )
+            },
+    )
+
+private fun AdjustStockRequest.normalizedForCompare(): AdjustStockRequest =
+    copy(
+        clientRequestId = "",
+        physicalQty = normalizeQuantityForPayloadComparison(physicalQty),
+        systemQty = systemQty?.let(::normalizeQuantityForPayloadComparison),
+        reason = reason.trim(),
+    )
+
+private fun CreateTransferRequest.normalizedForCompare(): CreateTransferRequest =
+    copy(
+        clientRequestId = "",
+        items = items.map { it.copy(qty = normalizeQuantityForPayloadComparison(it.qty)) },
+    )
+
+private fun CreateOpnameRequest.normalizedForCompare(): CreateOpnameRequest =
+    copy(
+        clientRequestId = "",
+        items = items.map { it.copy(physicalQty = normalizeQuantityForPayloadComparison(it.physicalQty)) },
+    )
 
 private val STOCK_AS_OF_FORMAT: DateTimeFormatter =
     DateTimeFormatter

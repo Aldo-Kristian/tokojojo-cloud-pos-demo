@@ -104,6 +104,9 @@ fun OpnameScreen(
         DraftActions(
             operation = StockDraftOperation.OPNAME_CREATE,
             drafts = state.drafts,
+            submittingDraftIds = state.submittingDraftIds,
+            userId = state.userId,
+            deviceId = state.deviceId,
             onResend = onResendDraft,
             onEdit = onEditDraft,
             onDiscard = onDiscardDraft,

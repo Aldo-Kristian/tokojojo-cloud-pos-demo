@@ -94,6 +94,9 @@ fun TransferScreen(
         DraftActions(
             operation = StockDraftOperation.TRANSFER_CREATE,
             drafts = state.drafts,
+            submittingDraftIds = state.submittingDraftIds,
+            userId = state.userId,
+            deviceId = state.deviceId,
             onResend = onResendDraft,
             onEdit = onEditDraft,
             onDiscard = onDiscardDraft,
