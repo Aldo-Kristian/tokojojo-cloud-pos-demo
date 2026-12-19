@@ -24,6 +24,8 @@ import type { PaymentMethod } from "./types";
 export const KEYS_AVAILABLE = true;
 
 export type MutationName =
+  | "createCategory"
+  | "updateCategory"
   | "createProduct"
   | "updateProduct"
   | "setProductActive"
@@ -67,6 +69,10 @@ const productKeys: KeyFactory[] = [
   (userId) => queryKeys.stockBalances(userId),
   (userId) => queryKeys.dashboardAll(userId),
   (userId) => queryKeys.inventoryReportAll(userId),
+];
+const categoryKeys: KeyFactory[] = [
+  (userId) => queryKeys.categories(userId),
+  (userId) => queryKeys.products(userId),
 ];
 const customerKeys: KeyFactory[] = [
   (userId) => queryKeys.customers(userId),
@@ -154,6 +160,8 @@ const deviceSessionKeys: KeyFactory[] = [
  * owned by its domain. Additions must be justified by an SDL field or a screen.
  */
 export const MUTATION_INVALIDATIONS: Record<MutationName, KeyFactory[]> = {
+  createCategory: categoryKeys,
+  updateCategory: categoryKeys,
   createProduct: productKeys,
   updateProduct: productKeys,
   setProductActive: productKeys,
@@ -283,21 +291,29 @@ export function mapMutationError(error: unknown): Error {
         return new AppError(
           "CONFLICT",
           "Data sudah berubah. Muat ulang lalu coba lagi.",
+          undefined,
+          error.detail,
         );
       case "NOT_FOUND":
         return new AppError(
           "NOT_FOUND",
           "Data tidak ditemukan. Data terbaru akan dimuat ulang.",
+          undefined,
+          error.detail,
         );
       case "PENDING_APPROVAL":
         return new AppError(
           "PENDING_APPROVAL",
           APP_ERROR_MESSAGES.PENDING_APPROVAL,
+          undefined,
+          error.detail,
         );
       case "RATE_LIMITED":
         return new AppError(
           "RATE_LIMITED",
           "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.",
+          undefined,
+          error.detail,
         );
       case "UNKNOWN":
         return new MutationOutcomeUnknown();
@@ -632,6 +648,76 @@ export function releaseKeyedIntent(operation: string, payload: unknown): void {
   if (stored.delete(key)) writeStoredKeyedIntents(stored);
 }
 
+const keyedResults = new Map<string, string>();
+const KEYED_RESULTS_STORAGE_KEY = "tokojojo:keyed-intent-results";
+
+const keyedResultKey = (operation: string, resultId: string) =>
+  `${operation}:${resultId}`;
+
+function readStoredKeyedResults(): Map<string, string> {
+  const result = new Map<string, string>();
+  if (!storageAvailable()) return result;
+  try {
+    const raw = sessionStorage.getItem(KEYED_RESULTS_STORAGE_KEY);
+    if (!raw) return result;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return result;
+    }
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string") result.set(key, value);
+    }
+  } catch {
+    return result;
+  }
+  return result;
+}
+
+function writeStoredKeyedResults(results: Map<string, string>): void {
+  if (!storageAvailable()) return;
+  try {
+    if (results.size === 0) {
+      sessionStorage.removeItem(KEYED_RESULTS_STORAGE_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      KEYED_RESULTS_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(results)),
+    );
+  } catch {
+    // Storage can be unavailable (quota/privacy mode); memory still works.
+  }
+}
+
+export function rememberKeyedResult(
+  operation: string,
+  payload: unknown,
+  resultId: string,
+): void {
+  const intentKey = `${operation}:${canonicalJson(payload)}`;
+  const resultKey = keyedResultKey(operation, resultId);
+  keyedResults.set(resultKey, intentKey);
+  const stored = readStoredKeyedResults();
+  stored.set(resultKey, intentKey);
+  writeStoredKeyedResults(stored);
+}
+
+export function releaseKeyedIntentForResult(
+  operation: string,
+  resultId: string,
+): void {
+  const resultKey = keyedResultKey(operation, resultId);
+  const intentKey =
+    keyedResults.get(resultKey) ?? readStoredKeyedResults().get(resultKey);
+  keyedResults.delete(resultKey);
+  const storedResults = readStoredKeyedResults();
+  if (storedResults.delete(resultKey)) writeStoredKeyedResults(storedResults);
+  if (!intentKey) return;
+  keyedIntents.delete(intentKey);
+  const storedIntents = readStoredKeyedIntents();
+  if (storedIntents.delete(intentKey)) writeStoredKeyedIntents(storedIntents);
+}
+
 /** Register in-memory intent state that must also clear on logout/expiry. */
 export function onKeyedIntentsReset(listener: () => void): () => void {
   keyedIntentResetters.add(listener);
@@ -642,9 +728,11 @@ export function onKeyedIntentsReset(listener: () => void): () => void {
 
 export function resetKeyedIntents(): void {
   keyedIntents.clear();
+  keyedResults.clear();
   if (storageAvailable()) {
     try {
       sessionStorage.removeItem(KEYED_INTENTS_STORAGE_KEY);
+      sessionStorage.removeItem(KEYED_RESULTS_STORAGE_KEY);
       sessionStorage.removeItem(INTENT_OWNER_STORAGE_KEY);
       const keys: string[] = [];
       for (let index = 0; index < sessionStorage.length; index += 1) {

@@ -14,7 +14,6 @@ import {
   stockStatus,
 } from "../../lib/calc";
 import {
-  decimalToScaled,
   moneyToScaled,
   quantityCompare,
   quantityToNumber,
@@ -102,6 +101,9 @@ function saleItemBaseQty(item: SaleItem, quantity = item.quantity): number {
 }
 
 let localProducts = clone(products);
+let localCategories = [
+  ...new Set(localProducts.map((product) => product.category)),
+].sort();
 let localCustomers = clone(customers);
 let localSuppliers = clone(suppliers);
 let localTransfers = clone(transfers);
@@ -127,6 +129,40 @@ const nextId = (prefix: string, values: Array<{ id: string }>) => {
   return `${prefix}-${String(highest + 1).padStart(3, "0")}`;
 };
 
+function resolveOpnameItems(
+  location: LocationCode,
+  items: Array<{ productId: string; physicalQty: number }>,
+): Opname["items"] {
+  if (items.length === 0) {
+    throw new Error("Tambahkan minimal satu produk.");
+  }
+
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (ids.has(item.productId)) {
+      throw new Error("Produk tidak boleh duplikat.");
+    }
+    ids.add(item.productId);
+    if (!Number.isInteger(item.physicalQty) || item.physicalQty < 0) {
+      throw new Error("Jumlah fisik harus angka bulat nol atau lebih.");
+    }
+  }
+
+  return items.map((item) => {
+    const product = localProducts.find((entry) => entry.id === item.productId);
+    if (!product) {
+      throw new Error("Produk tidak ditemukan.");
+    }
+    return {
+      productId: product.id,
+      productName: product.name,
+      systemQty:
+        location === "WH-BACK" ? product.warehouseStock : product.storeStock,
+      physicalQty: item.physicalQty,
+    };
+  });
+}
+
 function syncSupplierPayable(supplierName: string): void {
   const name = supplierName.trim();
   const outstanding = localPayables
@@ -145,12 +181,10 @@ function syncSupplierPayable(supplierName: string): void {
     ...localSuppliers,
     {
       id: nextId("SUP", localSuppliers),
-      code: `SUP-${String(localSuppliers.length + 1).padStart(2, "0")}`,
       name,
-      contact: "",
       phone: "",
       address: "",
-      termDays: 14,
+      notes: "",
       payable: outstanding,
       active: true,
     },
@@ -311,15 +345,98 @@ const mockRepository = {
 
   async listCategories(): Promise<string[]> {
     await delay();
-    return [
-      ...new Set(localProducts.map((product) => product.category)),
-    ].sort();
+    return [...localCategories];
+  },
+
+  async createCategory(name: string): Promise<string> {
+    await delay();
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Nama kategori wajib diisi.");
+    if (localCategories.includes(trimmed)) {
+      throw new Error("Nama kategori sudah dipakai.");
+    }
+    localCategories = [...localCategories, trimmed].sort();
+    return trimmed;
+  },
+
+  async renameCategory(currentName: string, newName: string): Promise<string> {
+    await delay();
+    const current = currentName.trim();
+    const next = newName.trim();
+    if (!next) throw new Error("Nama kategori wajib diisi.");
+    const index = localCategories.indexOf(current);
+    if (index === -1) throw new Error("Kategori tidak ditemukan.");
+    if (next !== current && localCategories.includes(next)) {
+      throw new Error("Nama kategori sudah dipakai.");
+    }
+    localCategories = localCategories
+      .map((name, nameIndex) => (nameIndex === index ? next : name))
+      .sort();
+    localProducts = localProducts.map((product) =>
+      product.category === current ? { ...product, category: next } : product,
+    );
+    return next;
   },
 
   async saveProduct(product: Product): Promise<Product> {
     await delay();
+    const category = product.category.trim();
+    if (!localCategories.includes(category)) {
+      throw new Error("Kategori produk tidak ditemukan.");
+    }
     const index = localProducts.findIndex((item) => item.id === product.id);
     const isNew = index === -1;
+    if (!isNew) {
+      const existing = localProducts[index]!;
+      const existingUnits = productUnits(existing);
+      const existingIds = new Set(existingUnits.map((unit) => unit.id));
+      const nextUnits = product.units ?? [];
+      for (const unit of nextUnits) {
+        if (!unit.id.trim() || unit.id.startsWith("PU-NEW-")) continue;
+        if (!existingIds.has(unit.id)) {
+          throw new Error("Unit produk tidak ditemukan.");
+        }
+      }
+      const suppliedIds = new Set(nextUnits.map((unit) => unit.id));
+      const omittedIds = existingUnits
+        .map((unit) => unit.id)
+        .filter((id) => !suppliedIds.has(id));
+      const unitReferenced = (id: string) => {
+        const unit = existingUnits.find((entry) => entry.id === id);
+        return (
+          localTransfers.some((transfer) =>
+            (transfer.items ?? []).some(
+              (item) =>
+                item.productId === existing.id &&
+                (item.productUnitId === id ||
+                  (!item.productUnitId && item.unit === unit?.name)),
+            ),
+          ) ||
+          localSales.some((sale) =>
+            sale.items.some(
+              (item) =>
+                item.productId === existing.id &&
+                (item.productUnitId === id ||
+                  (!item.productUnitId && item.unit === unit?.name)),
+            ),
+          ) ||
+          localPurchases.some((purchase) =>
+            (purchase.items ?? []).some(
+              (item) =>
+                item.productId === existing.id &&
+                (item.productUnitId === id ||
+                  (!item.productUnitId && item.unitName === unit?.name)),
+            ),
+          )
+        );
+      };
+      const referenced = omittedIds.some(unitReferenced);
+      if (referenced) {
+        throw new Error(
+          "Unit produk sudah dipakai transaksi dan tidak dapat dihapus.",
+        );
+      }
+    }
     const usedUnitIds = new Set(
       localProducts
         .filter((item) => item.id !== product.id)
@@ -349,6 +466,7 @@ const mockRepository = {
     const factor = declared?.conversionQty ?? 1;
     const normalized: Product = {
       ...product,
+      category,
       sku: product.sku.trim(),
       barcode: base?.barcode ?? product.barcode.trim(),
       unit: base?.name ?? product.unit,
@@ -1247,43 +1365,7 @@ const mockRepository = {
     items: Array<{ productId: string; physicalQty: number }>;
   }): Promise<Opname> {
     await delay();
-
-    if (input.items.length === 0) {
-      throw new Error("Tambahkan minimal satu produk.");
-    }
-
-    const ids = new Set<string>();
-
-    for (const item of input.items) {
-      if (ids.has(item.productId)) {
-        throw new Error("Produk tidak boleh duplikat.");
-      }
-      ids.add(item.productId);
-
-      if (!Number.isInteger(item.physicalQty) || item.physicalQty < 0) {
-        throw new Error("Jumlah fisik harus angka bulat nol atau lebih.");
-      }
-    }
-
-    const items = input.items.map((item) => {
-      const product = localProducts.find(
-        (entry) => entry.id === item.productId,
-      );
-
-      if (!product) {
-        throw new Error("Produk tidak ditemukan.");
-      }
-
-      return {
-        productId: product.id,
-        productName: product.name,
-        systemQty:
-          input.location === "WH-BACK"
-            ? product.warehouseStock
-            : product.storeStock,
-        physicalQty: item.physicalQty,
-      };
-    });
+    const items = resolveOpnameItems(input.location, input.items);
     const opname: Opname = {
       id: nextId("OPN", localOpnames),
       number: `OPN/2026/11/${String(localOpnames.length + 1).padStart(3, "0")}`,
@@ -1297,6 +1379,52 @@ const mockRepository = {
 
     localOpnames = [opname, ...localOpnames];
     return clone(opname);
+  },
+
+  async updateOpname(
+    id: string,
+    items: Array<{ productId: string; physicalQty: number }>,
+  ): Promise<Opname> {
+    await delay();
+    const opname = localOpnames.find((item) => item.id === id);
+    if (!opname) {
+      throw new Error("Opname tidak ditemukan.");
+    }
+    if (opname.status === "PENDING_REVIEW") {
+      throw new Error("Opname sudah dikirim untuk review.");
+    }
+    if (opname.status !== "DRAFT") {
+      throw new Error("Opname sudah direview.");
+    }
+
+    const updated: Opname = {
+      ...opname,
+      items: resolveOpnameItems(opname.location, items),
+    };
+    localOpnames = localOpnames.map((item) =>
+      item.id === id ? updated : item,
+    );
+    return clone(updated);
+  },
+
+  async submitOpname(id: string): Promise<Opname> {
+    await delay();
+    const opname = localOpnames.find((item) => item.id === id);
+    if (!opname) {
+      throw new Error("Opname tidak ditemukan.");
+    }
+    if (opname.status === "APPROVED" || opname.status === "REJECTED") {
+      throw new Error("Opname sudah direview.");
+    }
+    if (opname.status === "PENDING_REVIEW") {
+      return clone(opname);
+    }
+
+    const submitted: Opname = { ...opname, status: "PENDING_REVIEW" };
+    localOpnames = localOpnames.map((item) =>
+      item.id === id ? submitted : item,
+    );
+    return clone(submitted);
   },
 
   async setOpnameStatus(id: string, status: Opname["status"]): Promise<void> {
@@ -1500,11 +1628,14 @@ const mockRepository = {
       })),
       cogsTotal: kpis.cogs,
       grossProfit: kpis.grossProfit,
-      marginPercent: kpis.margin,
-      hppPercent: scaledToNumber(
-        decimalToScaled("100", 4) - decimalToScaled(String(kpis.margin), 4),
-        4,
-      ),
+      marginPercent: kpis.revenue > 0 ? kpis.margin : null,
+      hppPercent:
+        kpis.revenue > 0
+          ? scaledPercentage(
+              moneyToScaled(String(kpis.cogs ?? 0)),
+              moneyToScaled(String(kpis.revenue)),
+            )
+          : null,
       lowStock: clone(lowStock),
       stockStatus: {
         aman: stockBalances.filter((balance) => balance.status === "AMAN")

@@ -122,12 +122,13 @@ database check passes, and HTTP 503 with
 `{ "status": "unavailable", "time", "version" }` when it fails or times out.
 
 The production edge is in [`../../infra/`](../../infra/README.md). Caddy serves
-the web build and proxies `/graphql` on the dashboard host, preserving the
-browser-facing `Host` and overwriting `CF-Connecting-IP` and `X-Forwarded-For`
-before forwarding to the API. Set `TRUSTED_PROXIES` to Caddy's private
-app-network CIDR (IPv4) and keep `CORS_ORIGINS` empty. Native clients use the
-separate API host with PASETO bearer tokens and device signatures, not the web
-cookies.
+the web build and proxies `/graphql` plus the native `/auth/nonce` endpoint on
+the dashboard host, preserving the browser-facing `Host` and overwriting
+`CF-Connecting-IP` and `X-Forwarded-For` before forwarding to the API. Set
+`TRUSTED_PROXIES` to Caddy's private app-network CIDR (IPv4) and keep
+`CORS_ORIGINS` empty. Native clients use the same dashboard origin for
+`/graphql` and `/auth/nonce` with PASETO bearer tokens and device signatures,
+not the web cookies.
 
 | Command                                     | Purpose                                       |
 | ------------------------------------------- | --------------------------------------------- |
@@ -177,13 +178,20 @@ The seed creates one store's development data:
 
 - four staff accounts: `owner`, `admin`, `kasir`, `gudang`
 - the development password `tokojojo_dev`, hashed with Argon2id
-- three categories, six products with units and per-location thresholds
+- three categories, six products with units, per-location thresholds, and
+  representative base-unit `avg_cost` values (about 79-81% of each base-unit
+  selling price, for non-zero stock value and ~19-21% sales margin)
 - three suppliers
 - opening stock at `WAREHOUSE` and `STORE` via `ADJUSTMENT` movements
 
 It uses fixed UUIDs and upserts, so running it twice does not duplicate rows.
 Seeding is refused when `APP_ENV=production` (with `NODE_ENV` as a fallback)
-unless `SEED_ALLOW=1` is set.
+unless `SEED_ALLOW=1` is set. The product upsert does not update `avg_cost` on
+existing rows, so a database seeded before the cost values were added keeps
+its existing costs until it is reset or a purchase updates the average cost.
+Rerunning the seed is not a reset: it leaves transactions and non-seed rows
+intact and resets the four seeded users' passwords back to the default seed
+password; do not run it in the middle of a demo.
 
 ### Fresh database
 
@@ -653,6 +661,16 @@ variable) by the daily cleanup job. After a row is purged, the same key is
 treated as a new request. Clients must generate one ID per logical command and
 persist it with the draft until the outcome is known; the ledger row is written
 inside the domain transaction, so a failed write leaves no key behind.
+
+### Product unit updates
+
+`updateProduct` treats a supplied `units` list as the complete replacement set.
+Every supplied `productUnitId` must exist on that product; invalid or foreign IDs
+return `NOT_FOUND`. Units omitted from the list are deleted when unreferenced. If
+an omitted unit is referenced by `purchase_items`, `sale_items`, or
+`stock_transfer_items`, the update returns `CONFLICT` and the transaction rolls
+back all product, unit, and threshold changes. The list must contain exactly one
+base unit with `conversionQty = 1`, and duplicate unit IDs are rejected.
 
 ### Purchase and receive unit cost
 

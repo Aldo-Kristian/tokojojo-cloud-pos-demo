@@ -333,7 +333,7 @@ describe("app smoke", () => {
     );
     await wait(500);
 
-    expect(root.textContent).toContain("OPN/2026/11/003");
+    expect(root.textContent).toContain("OPN/2026/11/004");
     expect(root.textContent).toContain("Menunggu review");
   });
 
@@ -837,7 +837,7 @@ describe("app smoke", () => {
       root.querySelector('select[aria-label="Lokasi default"]'),
     ).not.toBeNull();
     expect(
-      root.querySelector('input[aria-label="Ambang stok menipis"]'),
+      root.querySelector('textarea[aria-label="Panduan stok menipis"]'),
     ).not.toBeNull();
   });
 

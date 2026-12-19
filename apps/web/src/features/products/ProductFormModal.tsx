@@ -6,13 +6,13 @@ import {
   Modal,
   Select,
   Switch,
-  Textarea,
   useToast,
 } from "@tokojojo/ui";
 import { Plus, Trash2 } from "lucide-solid";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 
 import { isMockDataSource } from "../../app/dataSource";
+import { errorMessage } from "../../data/graphql/errors";
 import {
   isUnknownOutcome,
   partialSaveCreated,
@@ -55,6 +55,7 @@ export function ProductFormModal(props: {
   canViewCost: boolean;
   onClose: () => void;
   onSaved: () => void;
+  onManageCategories?: () => void;
 }) {
   const toast = useToast();
   const mockMode = isMockDataSource();
@@ -62,8 +63,9 @@ export function ProductFormModal(props: {
     const options = [...props.categories];
     const current = props.product?.category;
     if (current && !options.includes(current)) options.push(current);
-    return options.length > 0 ? options : ["Lainnya"];
+    return options;
   };
+  const noCategories = () => categoryOptions().length === 0;
   const [saving, setSaving] = createSignal(false);
   const [persistedId, setPersistedId] = createSignal(props.product?.id ?? "");
   const [requiresUnitReload, setRequiresUnitReload] = createSignal(false);
@@ -74,7 +76,7 @@ export function ProductFormModal(props: {
     name: props.product?.name ?? "",
     sku: props.product?.sku ?? "",
     barcode: props.product ? baseUnit(props.product).barcode : "",
-    category: props.product?.category ?? categoryOptions()[0]!,
+    category: props.product?.category ?? categoryOptions()[0] ?? "",
     brand: props.product?.brand ?? "",
     cost: props.product ? String(baseUnitCost(props.product) ?? "") : "",
     price: String(props.product ? baseUnitPrice(props.product) : 0),
@@ -156,6 +158,17 @@ export function ProductFormModal(props: {
     }
   };
 
+  createEffect(() => {
+    const options = categoryOptions();
+    if (options.length === 0) {
+      if (form().category) update("category", "");
+      return;
+    }
+    if (!options.includes(form().category)) {
+      update("category", options[0]!);
+    }
+  });
+
   const updateUnit = (
     index: number,
     key: keyof ProductUnit,
@@ -174,6 +187,68 @@ export function ProductFormModal(props: {
           : unit,
       ),
     );
+    setErrors((current) => ({ ...current, units: "" }));
+  };
+
+  const buildAddedUnit = (current: ProductUnit[]): ProductUnit => {
+    const hasBase = current.some((unit) => isBaseUnit(unit));
+    const usedNames = new Set(
+      current.map((unit) => unit.name.trim().toLowerCase()),
+    );
+    let nameIndex = current.length + 1;
+    let name = `Satuan ${nameIndex}`;
+    while (usedNames.has(name.toLowerCase())) {
+      nameIndex += 1;
+      name = `Satuan ${nameIndex}`;
+    }
+    const usedConversions = new Set(current.map((unit) => unit.conversionQty));
+    let conversionQty = hasBase ? 2 : 1;
+    while (hasBase && usedConversions.has(conversionQty)) {
+      conversionQty += 1;
+    }
+    return {
+      id: `PU-NEW-${Date.now()}-${unitSequence++}`,
+      name,
+      conversionQty,
+      sellingPrice: decimalToNumber(form().price, 2) * conversionQty,
+      barcode: "",
+      isBase: !hasBase,
+    };
+  };
+
+  const addUnit = () => {
+    if (unitEditorLocked() || !props.canEdit) return;
+    setProductUnits((current) => [...current, buildAddedUnit(current)]);
+    setErrors((current) => ({ ...current, units: "" }));
+  };
+
+  const removeUnit = (index: number) => {
+    if (unitEditorLocked() || !props.canEdit) return;
+    const current = productUnits();
+    const unit = current[index];
+    if (!unit) return;
+    if (current.length <= 1) {
+      setErrors((previous) => ({
+        ...previous,
+        units: "Minimal harus ada satu satuan.",
+      }));
+      return;
+    }
+    if (
+      isBaseUnit(unit) &&
+      !current.some(
+        (other, otherIndex) => otherIndex !== index && isBaseUnit(other),
+      )
+    ) {
+      setErrors((previous) => ({
+        ...previous,
+        units:
+          "Satuan dasar tidak dapat dihapus tanpa pengganti. Ubah konversi satuan lain menjadi 1 terlebih dahulu.",
+      }));
+      return;
+    }
+    setProductUnits(current.filter((_, unitIndex) => unitIndex !== index));
+    setErrors((previous) => ({ ...previous, units: "" }));
   };
 
   const save = async () => {
@@ -222,6 +297,13 @@ export function ProductFormModal(props: {
       };
     };
     if (saving()) return;
+    if (noCategories()) {
+      setErrors((current) => ({
+        ...current,
+        category: "Kategori produk wajib dipilih.",
+      }));
+      return;
+    }
     if (persistedId() && requiresUnitReload()) {
       toast.notify(
         "Satuan produk belum berhasil dimuat ulang. Klik Muat ulang sebelum menyimpan.",
@@ -259,10 +341,7 @@ export function ProductFormModal(props: {
         if (reloaded) setRequiresUnitReload(false);
       }
       if (isUnknownOutcome(caught) || savedId) props.onSaved();
-      toast.notify(
-        caught instanceof Error ? caught.message : "Produk gagal disimpan.",
-        "danger",
-      );
+      toast.notify(errorMessage(caught, "Produk gagal disimpan."), "danger");
     } finally {
       setSaving(false);
     }
@@ -296,6 +375,7 @@ export function ProductFormModal(props: {
             <Button
               variant="primary"
               loading={saving()}
+              disabled={noCategories()}
               onClick={() => void save()}
             >
               Simpan perubahan
@@ -313,18 +393,39 @@ export function ProductFormModal(props: {
               onInput={(event) => update("name", event.currentTarget.value)}
             />
           </Field>
-          <Field label="Kategori">
-            <Select
-              value={form().category}
-              disabled={readOnly}
-              onChange={(event) =>
-                update("category", event.currentTarget.value)
+          <Field label="Kategori" required error={errors().category}>
+            <Show
+              when={!noCategories()}
+              fallback={
+                <div class="flex flex-col items-start gap-2 rounded-[6px] border border-dashed border-line-control bg-subtle p-3">
+                  <p class="text-xs text-ink-secondary">
+                    Belum ada kategori produk. Tambahkan kategori terlebih
+                    dahulu sebelum menyimpan produk.
+                  </p>
+                  <Show when={!readOnly && props.onManageCategories}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => props.onManageCategories?.()}
+                    >
+                      Kelola kategori
+                    </Button>
+                  </Show>
+                </div>
               }
             >
-              <For each={categoryOptions()}>
-                {(item) => <option>{item}</option>}
-              </For>
-            </Select>
+              <Select
+                value={form().category}
+                disabled={readOnly}
+                onChange={(event) =>
+                  update("category", event.currentTarget.value)
+                }
+              >
+                <For each={categoryOptions()}>
+                  {(item) => <option>{item}</option>}
+                </For>
+              </Select>
+            </Show>
           </Field>
           <Field
             label="SKU"
@@ -351,30 +452,21 @@ export function ProductFormModal(props: {
               onInput={(event) => update("barcode", event.currentTarget.value)}
             />
           </Field>
-          <Field
-            label="Merek"
-            hint={
-              mockMode ? undefined : "Merek tidak disimpan oleh server API."
-            }
-          >
-            <Input
-              value={form().brand}
-              disabled={readOnly || !mockMode}
-              onInput={(event) => update("brand", event.currentTarget.value)}
-            />
-          </Field>
-          <Show when={props.canViewCost}>
-            <Field
-              label="HPP dasar"
-              error={errors().cost}
-              hint={
-                mockMode ? undefined : "HPP dihitung server dari pembelian."
-              }
-            >
+          <Show when={mockMode}>
+            <Field label="Merek">
+              <Input
+                value={form().brand}
+                disabled={readOnly}
+                onInput={(event) => update("brand", event.currentTarget.value)}
+              />
+            </Field>
+          </Show>
+          <Show when={props.canViewCost && mockMode}>
+            <Field label="HPP dasar" error={errors().cost}>
               <Input
                 type="number"
                 value={form().cost}
-                disabled={readOnly || !mockMode}
+                disabled={readOnly}
                 onInput={(event) => update("cost", event.currentTarget.value)}
               />
             </Field>
@@ -407,27 +499,13 @@ export function ProductFormModal(props: {
             <div>
               <h3 class="text-sm font-bold text-ink">Satuan</h3>
               <p class="text-xs text-ink-muted">
-                Satuan dasar konversi 1. Barcode unik per satuan.
+                Satuan dasar (konversi 1) memakai Harga jual dasar dan Barcode
+                utama di atas. Satuan tambahan memakai harga dan barcode
+                sendiri.
               </p>
             </div>
             <Show when={!readOnly}>
-              <Button
-                size="sm"
-                disabled={unitEditorLocked()}
-                onClick={() =>
-                  setProductUnits((current) => [
-                    ...current,
-                    {
-                      id: `PU-NEW-${Date.now()}-${unitSequence++}`,
-                      name: "Pcs",
-                      conversionQty: 1,
-                      sellingPrice: decimalToNumber(form().price, 2),
-                      barcode: "",
-                      isBase: true,
-                    },
-                  ])
-                }
-              >
+              <Button size="sm" disabled={unitEditorLocked()} onClick={addUnit}>
                 <Plus size={14} /> Tambah satuan
               </Button>
             </Show>
@@ -450,71 +528,98 @@ export function ProductFormModal(props: {
             </div>
           </Show>
           <div class="space-y-2 p-3">
+            <div class="hidden gap-2 px-2 text-xs font-semibold text-ink-secondary sm:grid sm:grid-cols-[1.2fr_80px_110px_1.3fr_44px]">
+              <span>Nama satuan</span>
+              <span>Konversi</span>
+              <span>Harga jual</span>
+              <span>Barcode</span>
+              <span />
+            </div>
             <For each={productUnits()}>
               {(unit, index) => (
                 <div class="grid grid-cols-1 gap-2 rounded-[6px] bg-subtle p-2 sm:grid-cols-[1.2fr_80px_110px_1.3fr_44px] sm:items-center">
-                  <Input
-                    aria-label="Nama satuan"
-                    value={unit.name}
-                    disabled={readOnly || unitEditorLocked()}
-                    onInput={(event) =>
-                      updateUnit(index(), "name", event.currentTarget.value)
-                    }
-                  />
-                  <Input
-                    aria-label="Konversi"
-                    type="number"
-                    value={unit.conversionQty}
-                    disabled={readOnly || unitEditorLocked()}
-                    onInput={(event) =>
-                      updateUnit(
-                        index(),
-                        "conversionQty",
-                        quantityToNumber(event.currentTarget.value),
-                      )
-                    }
-                  />
-                  <Input
-                    aria-label="Harga jual satuan"
-                    type="number"
-                    value={
-                      isBaseUnit(unit)
-                        ? decimalToNumber(form().price, 2)
-                        : unit.sellingPrice
-                    }
-                    disabled={
-                      readOnly || unitEditorLocked() || isBaseUnit(unit)
-                    }
-                    onInput={(event) =>
-                      updateUnit(
-                        index(),
-                        "sellingPrice",
-                        decimalToNumber(event.currentTarget.value, 2),
-                      )
-                    }
-                  />
-                  <Input
-                    aria-label="Barcode satuan"
-                    class="font-mono"
-                    value={isBaseUnit(unit) ? form().barcode : unit.barcode}
-                    disabled={
-                      readOnly || unitEditorLocked() || isBaseUnit(unit)
-                    }
-                    onInput={(event) =>
-                      updateUnit(index(), "barcode", event.currentTarget.value)
-                    }
-                  />
+                  <label class="flex flex-col gap-1">
+                    <span class="text-xs font-semibold text-ink-secondary sm:hidden">
+                      Nama satuan
+                    </span>
+                    <Input
+                      aria-label="Nama satuan"
+                      value={unit.name}
+                      disabled={readOnly || unitEditorLocked()}
+                      onInput={(event) =>
+                        updateUnit(index(), "name", event.currentTarget.value)
+                      }
+                    />
+                  </label>
+                  <label class="flex flex-col gap-1">
+                    <span class="text-xs font-semibold text-ink-secondary sm:hidden">
+                      Konversi
+                    </span>
+                    <Input
+                      aria-label="Konversi"
+                      type="number"
+                      value={unit.conversionQty}
+                      disabled={readOnly || unitEditorLocked()}
+                      onInput={(event) =>
+                        updateUnit(
+                          index(),
+                          "conversionQty",
+                          quantityToNumber(event.currentTarget.value),
+                        )
+                      }
+                    />
+                  </label>
+                  <label class="flex flex-col gap-1">
+                    <span class="text-xs font-semibold text-ink-secondary sm:hidden">
+                      Harga jual
+                    </span>
+                    <Input
+                      aria-label="Harga jual satuan"
+                      type="number"
+                      value={
+                        isBaseUnit(unit)
+                          ? decimalToNumber(form().price, 2)
+                          : unit.sellingPrice
+                      }
+                      disabled={
+                        readOnly || unitEditorLocked() || isBaseUnit(unit)
+                      }
+                      onInput={(event) =>
+                        updateUnit(
+                          index(),
+                          "sellingPrice",
+                          decimalToNumber(event.currentTarget.value, 2),
+                        )
+                      }
+                    />
+                  </label>
+                  <label class="flex flex-col gap-1">
+                    <span class="text-xs font-semibold text-ink-secondary sm:hidden">
+                      Barcode
+                    </span>
+                    <Input
+                      aria-label="Barcode satuan"
+                      class="font-mono"
+                      value={isBaseUnit(unit) ? form().barcode : unit.barcode}
+                      disabled={
+                        readOnly || unitEditorLocked() || isBaseUnit(unit)
+                      }
+                      onInput={(event) =>
+                        updateUnit(
+                          index(),
+                          "barcode",
+                          event.currentTarget.value,
+                        )
+                      }
+                    />
+                  </label>
                   <Show when={!readOnly}>
                     <Button
                       size="sm"
                       variant="ghost"
                       aria-label="Hapus satuan"
                       disabled={unitEditorLocked()}
-                      onClick={() =>
-                        setProductUnits((current) =>
-                          current.filter((_, i) => i !== index()),
-                        )
-                      }
+                      onClick={() => removeUnit(index())}
                     >
                       <Trash2 size={15} />
                     </Button>
@@ -558,12 +663,6 @@ export function ProductFormModal(props: {
               penjualan.
             </span>
           </div>
-          <Field
-            label="Catatan internal"
-            hint={mockMode ? undefined : "Catatan tidak disimpan server API."}
-          >
-            <Textarea placeholder="Opsional" disabled />
-          </Field>
         </Show>
       </div>
     </Modal>

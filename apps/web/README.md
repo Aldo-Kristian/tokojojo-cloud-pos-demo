@@ -26,8 +26,9 @@ infrastructure, and CI. They belong to their own apps and PRs.
 | UI           | Kobalte + Tailwind CSS 4                   |
 | Auth         | HttpOnly cookie + CSRF token               |
 
-No SSR. In production, Caddy serves the static build and proxies `/graphql` on
-the same origin; see [`../../infra/README.md`](../../infra/README.md).
+No SSR. In production, Caddy serves the static build and proxies `/graphql`
+(and `/auth/nonce` for native clients) on the same origin; see
+[`../../infra/README.md`](../../infra/README.md).
 
 ## Commands
 
@@ -104,7 +105,9 @@ The prerequisite merge order (#58, #61, #62, #80) is complete on `main`. The
 CSRF cookie is host-only, so the dashboard and `/graphql` must share a host.
 PR #62 provides the production same-origin topology: Caddy serves the web build
 and proxies `/graphql` from the dashboard origin to the API on a private network
-(`infra/Caddyfile`, `infra/README.md`, `infra/compose.prod.example.yaml`). The
+(`infra/Caddyfile`, `infra/README.md`, `infra/compose.prod.example.yaml`).
+Native clients also use that origin for `/auth/nonce` (proxied by
+`infra/Caddyfile`). The
 browser calls `/graphql` on its own origin, and Caddy preserves the
 browser-facing `Host` so the API's same-origin check compares the `Origin` host
 with the request `Host`. Host-only session and CSRF cookies stay on that
@@ -138,6 +141,47 @@ VITE_DATA_SOURCE=mock pnpm --filter @tokojojo/web dev
 
 The mock remains until #42 is resolved. Removing it is a separate decision and
 is not part of this slice.
+
+## Product unit editing
+
+Product forms edit units as a complete list. The base unit (`conversionQty = 1`)
+mirrors the top-level base price and barcode, while added units are non-base by
+default with an editable conversion, price, and barcode. Deleting a unit omits
+it from the saved payload; the API removes unreferenced omissions and returns a
+conflict that the form surfaces when a unit is already referenced by transactions.
+The form blocks deleting the only base unit until another unit is explicitly set
+to conversion 1.
+
+## Store settings
+
+The Settings Stok tab edits `lowStockGuidance`, the optional guidance text
+stored by `updateStoreSettings`. The fake non-persisted `lowStockPercent`
+control was removed because the API has no such field.
+
+## Supplier management
+
+The Purchasing Supplier tab shows only API-backed supplier fields: name,
+address, phone, notes, payable balance, and active status. Creating or editing
+sends name, phone, address, and notes through `createSupplier` or
+`updateSupplier`; active status is applied separately through
+`setSupplierActive` when it changes, and row actions also call
+`setSupplierActive` for the active/inactive toggle. Unsupported code,
+contact-name, and payment-term columns are not shown.
+
+## Stock opname drafts
+
+DRAFT stock opname rows can be edited, saved with `updateOpname`, and submitted
+explicitly with `submitOpname` from the Opname tab. Cancelling the edit modal
+discards local edits; there is no delete-draft API, so the draft row stays until
+it is submitted and reviewed. When an inline create-submit fails, the draft row
+remains listed with its Edit and Ajukan actions, and keyed create retries keep
+the same clientRequestId so a retry replays the existing draft rather than
+creating a duplicate. Explicitly updating or submitting that draft releases the
+failed-create keyed intent so a later create with the same payload starts a new
+opname; failed explicit recovery attempts and approval/rejection also release
+it so a stale key cannot replay an old opname. Submit failures refresh the
+opname list, keep the draft row actionable, and report conflict/error messages
+in the UI.
 
 ## List pagination limit
 
@@ -195,6 +239,12 @@ GraphQL.js, so an unknown field fails the test.
 - The session lasts 60 minutes absolute with no refresh. An active user therefore
   sees the session-expired notice every hour; forms are never re-submitted
   automatically.
+- Admin password reset on the Users page opens a confirmation dialog first.
+  Confirming generates a random temporary password, revokes the target user's
+  sessions and tokens, and shows the temporary password once; cancelling makes
+  no request. Resetting your own account also signs you out after the reset, so
+  the dialog warns first and the temporary password stays visible without
+  triggering a session-expiring refresh.
 - Queries do not retry auth, forbidden, validation, not-found, conflict, or
   origin-rejection errors. Network and 5xx failures retry at most twice with
   backoff. Mutations never retry automatically.
@@ -279,6 +329,7 @@ in `src/data/mutations.ts`:
 
 | Mutation group                             | Invalidates                                                                                                                                              |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| category create/update                     | categories, products                                                                                                                                     |
 | product create/update/active               | products, product detail, low-stock, stock summary, stock balances, dashboard, inventory report                                                          |
 | customer create/update/active              | customers, customer detail, receivables                                                                                                                  |
 | supplier create/update/active              | suppliers, supplier detail, payables                                                                                                                     |
@@ -318,16 +369,23 @@ in `src/data/mutations.ts`:
   expired session is found on load, or when a different user logs in. The server
   replays the same entity for the same key/payload and returns `CONFLICT` for a
   changed payload on the same key.
-- `createProduct`, `createCustomer`, `createSupplier`, and `createUser` also
-  send `clientRequestId` from the persisted keyed-intent store. The key is
-  canonicalized from the normalized create input (for `createUser`, the
-  password is excluded so it is never stored in `sessionStorage` or logs).
-  Identical retries after reload reuse the key; the key is released after a
-  successful create or a definite failure (such as `CONFLICT` or
-  `VALIDATION_FAILED`), and kept after an unknown outcome. Logout, session
-  expiry, or a different user clears the store. `createCategory` has no web
-  writer yet; the API supports its optional `clientRequestId` when a web path
-  is added.
+- `createProduct`, `createCategory`, `createCustomer`, `createSupplier`, and
+  `createUser` also send `clientRequestId` from the persisted keyed-intent
+  store. The key is canonicalized from the normalized create input (for
+  `createUser`, the password is excluded so it is never stored in
+  `sessionStorage` or logs). Identical retries after reload reuse the key; the
+  key is released after a successful create or a definite failure (such as
+  `CONFLICT` or `VALIDATION_FAILED`), and kept after an unknown outcome.
+  Logout, session expiry, or a different user clears the store.
+- The category manager modal on Products lets OWNER/ADMIN users create
+  categories and rename them. Category names can exist before any product uses
+  them, and product creation requires a real category instead of a fabricated
+  `Lainnya` fallback. Before sending a create, the web client trims the name and
+  matches existing loaded categories case-insensitively (`Kategori sudah ada`
+  and selects the existing category) without sending a write; a server
+  `CONFLICT` is still handled as a duplicate. The server itself remains
+  case-sensitive. Renames refresh both category and product lists, and unknown
+  create/rename outcomes also trigger a refresh before retrying.
 - Other writes (settings/device/session and sale void) have no key. They never
   auto-retry; an unknown outcome refreshes the owning lists before the user
   decides what to do.
@@ -372,14 +430,21 @@ current session if it was the one revoked.
 The SDL has no field for these values, so the UI leaves them blank/null or
 derives a display value. They are never invented as zero or sent as fake input:
 
-- supplier code, contact person, and term days
-- user email and phone
-- product brand and color
+- supplier code, contact person, and payment terms (not exposed by the Supplier
+  API or UI; the old blank columns were removed)
+- user email and phone (fields are hidden in API mode; mock-only)
+- product brand and color (brand field is hidden in API mode; color is mock-only)
 - receivable due date
 - session current flag and device name
-- store receipt size and low-stock percent
+- store receipt size and the removed non-persisted low-stock percent placeholder
 - human movement document numbers (movements show a neutral reference)
 - `SaleItem` unit cost
+
+## Report grouping
+
+Sales reports group by `DAY`, `PRODUCT`, or `CASHIER` only. Report titles,
+descriptions, and columns match those groupings; category and payment-method
+grouping are deferred rather than implied by the UI labels.
 
 ## Money and quantities
 

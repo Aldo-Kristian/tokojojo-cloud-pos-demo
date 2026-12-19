@@ -43,12 +43,7 @@ import { queryKeys } from "../../data/queryKeys";
 import { repository } from "../../data/repository";
 import type { LocationCode, Sale } from "../../data/types";
 import { type DateRange, saleTotals } from "../../lib/calc";
-import {
-  moneyCompare,
-  moneySubtract,
-  moneySum,
-  percentCompare,
-} from "../../lib/decimal";
+import { moneySubtract, moneySum, percentCompare } from "../../lib/decimal";
 import {
   formatCompactRupiah,
   formatDate,
@@ -100,7 +95,7 @@ function LinkButton(props: {
 function KpiCard(props: {
   label: string;
   value: string;
-  foot: string;
+  foot?: string;
   tone?: "default" | "success" | "warning";
 }) {
   return (
@@ -119,9 +114,11 @@ function KpiCard(props: {
       >
         {props.value}
       </div>
-      <div class="mt-2 border-t border-line pt-2 text-xs text-ink-muted">
-        {props.foot}
-      </div>
+      <Show when={props.foot}>
+        <div class="mt-2 border-t border-line pt-2 text-xs text-ink-muted">
+          {props.foot}
+        </div>
+      </Show>
     </Panel>
   );
 }
@@ -322,12 +319,13 @@ export function DashboardPage() {
                         : formatCompactRupiah(data()!.cogsTotal!)
                     }
                     foot={
-                      data()?.hppPercent === null ||
-                      data()?.hppPercent === undefined
+                      data()?.cogsTotal === null ||
+                      data()?.cogsTotal === undefined
                         ? "Tidak tersedia"
-                        : moneyCompare(data()!.salesTotal, 0) === 0
-                          ? "Belum ada penjualan"
-                          : `${formatPercent(data()!.hppPercent!)} dari penjualan`
+                        : data()?.hppPercent === null ||
+                            data()?.hppPercent === undefined
+                          ? "Belum ada penjualan neto"
+                          : `${formatPercent(data()!.hppPercent!)} dari penjualan neto`
                     }
                   />
                   <KpiCard
@@ -349,7 +347,6 @@ export function DashboardPage() {
                         ? "—"
                         : formatPercent(data()!.marginPercent!)
                     }
-                    foot="Target 30%"
                   />
                 </Show>
               </div>

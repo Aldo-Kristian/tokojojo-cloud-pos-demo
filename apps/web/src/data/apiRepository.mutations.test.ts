@@ -432,17 +432,13 @@ describe("keyed stock writes", () => {
     expect(opnameInput.items[0]?.physicalQty).toBe("1.000");
   });
 
-  it("keeps a draft and refreshes when submit fails", async () => {
+  it("keeps a draft and preserves unknown outcome when submit fails", async () => {
     stub = stubFetch((request) => {
       switch (operation(request)) {
         case "WebCreateOpname":
           return graphqlData({ createOpname: opnameNode });
         case "WebSubmitOpname":
           return jsonResponse({ message: "boom" }, 503);
-        case "WebOpnames":
-          return graphqlData({
-            opnames: { pageInfo: emptyPage, items: [opnameNode] },
-          });
         default:
           throw new Error(`unexpected ${operation(request)}`);
       }
@@ -456,11 +452,11 @@ describe("keyed stock writes", () => {
       .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(Error);
+    expect(isUnknownOutcome(error)).toBe(true);
     expect((error as Error).message).toContain("draf");
     expect(stub.calls.map(operation)).toEqual([
       "WebCreateOpname",
       "WebSubmitOpname",
-      "WebOpnames",
     ]);
   });
 
@@ -538,9 +534,287 @@ describe("keyed stock writes", () => {
     expect(submitIds).toEqual(["opn-1", "opn-1", "opn-2"]);
     expect(drafts.size).toBe(2);
   });
+
+  it("updates a draft opname and submits it explicitly", async () => {
+    const draftNode = { ...opnameNode, submittedAt: null };
+    stub = stubFetch((request) => {
+      switch (operation(request)) {
+        case "WebUpdateOpname":
+          return graphqlData({ updateOpname: draftNode });
+        case "WebSubmitOpname":
+          return graphqlData({
+            submitOpname: {
+              ...opnameNode,
+              submittedAt: "2026-12-08T01:00:00Z",
+            },
+          });
+        default:
+          throw new Error(`unexpected ${operation(request)}`);
+      }
+    });
+
+    const updated = await repository().updateOpname("opn-1", [
+      { productId: "prd-1", physicalQty: 3 },
+    ]);
+    expect(updated.status).toBe("DRAFT");
+    expect(updated.items[0]?.physicalQty).toBe(2);
+    const submitted = await repository().submitOpname("opn-1");
+    expect(submitted.status).toBe("PENDING_REVIEW");
+
+    expect(stub.calls.map(operation)).toEqual([
+      "WebUpdateOpname",
+      "WebSubmitOpname",
+    ]);
+    expect(stub.calls[0]?.body?.variables).toMatchObject({
+      id: "opn-1",
+      input: { items: [{ productId: "prd-1", physicalQty: "3.000" }] },
+    });
+    expect(stub.calls[1]?.body?.variables).toMatchObject({ id: "opn-1" });
+  });
+
+  it("refreshes opnames after unknown updateOpname and submitOpname outcomes", async () => {
+    let updateAttempts = 0;
+    let submitAttempts = 0;
+    const draftNode = { ...opnameNode, submittedAt: null };
+    stub = stubFetch((request) => {
+      switch (operation(request)) {
+        case "WebUpdateOpname":
+          updateAttempts += 1;
+          return updateAttempts === 1
+            ? jsonResponse({ message: "boom" }, 503)
+            : graphqlData({ updateOpname: draftNode });
+        case "WebSubmitOpname":
+          submitAttempts += 1;
+          return submitAttempts === 1
+            ? jsonResponse({ message: "boom" }, 503)
+            : graphqlData({ submitOpname: opnameNode });
+        case "WebOpnames":
+          return graphqlData({
+            opnames: { pageInfo: emptyPage, items: [draftNode] },
+          });
+        default:
+          throw new Error(`unexpected ${operation(request)}`);
+      }
+    });
+    const api = repository();
+
+    await expect(
+      api.updateOpname("opn-1", [{ productId: "prd-1", physicalQty: 3 }]),
+    ).rejects.toBeInstanceOf(MutationOutcomeUnknown);
+    await expect(api.submitOpname("opn-1")).rejects.toBeInstanceOf(
+      MutationOutcomeUnknown,
+    );
+    expect(stub.calls.map(operation)).toEqual([
+      "WebUpdateOpname",
+      "WebOpnames",
+      "WebSubmitOpname",
+      "WebOpnames",
+    ]);
+  });
+
+  it("releases the failed-create intent after explicit recovery so the same payload creates a new opname", async () => {
+    const createKeys: string[] = [];
+    const drafts = new Map<
+      string,
+      Omit<typeof opnameNode, "submittedAt"> & { submittedAt: string | null }
+    >();
+    let submitAttempts = 0;
+
+    stub = stubFetch((request) => {
+      switch (operation(request)) {
+        case "WebCreateOpname": {
+          const input = request.body?.variables?.input as {
+            clientRequestId: string;
+          };
+          createKeys.push(input.clientRequestId);
+          let draft = drafts.get(input.clientRequestId);
+          if (!draft) {
+            const created = {
+              ...opnameNode,
+              id: `opn-${drafts.size + 1}`,
+              submittedAt: null,
+            };
+            drafts.set(input.clientRequestId, created);
+            draft = created;
+          }
+          return graphqlData({ createOpname: draft });
+        }
+        case "WebSubmitOpname": {
+          submitAttempts += 1;
+          if (submitAttempts === 1) {
+            return jsonResponse({ message: "boom" }, 503);
+          }
+          const id = request.body?.variables?.id as string;
+          return graphqlData({
+            submitOpname: {
+              ...opnameNode,
+              id,
+              status: "PENDING",
+              submittedAt: "2026-12-08T01:00:00Z",
+            },
+          });
+        }
+        default:
+          throw new Error(`unexpected ${operation(request)}`);
+      }
+    });
+    const api = repository();
+    const input = {
+      location: "STORE-FRONT" as const,
+      items: [{ productId: "prd-1", physicalQty: 1 }],
+    };
+
+    const error = await api
+      .createOpname(input)
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      "Opname tersimpan sebagai draf dan belum diajukan",
+    );
+    expect(createKeys).toHaveLength(1);
+
+    const submitted = await api.submitOpname("opn-1");
+    expect(submitted.status).toBe("PENDING_REVIEW");
+
+    const fresh = await api.createOpname(input);
+    expect(fresh.id).toBe("opn-2");
+    expect(createKeys).toHaveLength(2);
+    expect(createKeys[1]).not.toBe(createKeys[0]);
+  });
+
+  it("releases the failed-create intent when explicit recovery fails", async () => {
+    const createKeys: string[] = [];
+    const drafts = new Map<
+      string,
+      Omit<typeof opnameNode, "submittedAt"> & { submittedAt: string | null }
+    >();
+    let submitAttempts = 0;
+
+    stub = stubFetch((request) => {
+      switch (operation(request)) {
+        case "WebCreateOpname": {
+          const input = request.body?.variables?.input as {
+            clientRequestId: string;
+          };
+          createKeys.push(input.clientRequestId);
+          let draft = drafts.get(input.clientRequestId);
+          if (!draft) {
+            const created = {
+              ...opnameNode,
+              id: `opn-${drafts.size + 1}`,
+              submittedAt: null,
+            };
+            drafts.set(input.clientRequestId, created);
+            draft = created;
+          }
+          return graphqlData({ createOpname: draft });
+        }
+        case "WebSubmitOpname": {
+          submitAttempts += 1;
+          if (submitAttempts <= 2) {
+            return jsonResponse({ message: "boom" }, 503);
+          }
+          const id = request.body?.variables?.id as string;
+          return graphqlData({
+            submitOpname: {
+              ...opnameNode,
+              id,
+              status: "PENDING",
+              submittedAt: "2026-12-08T01:00:00Z",
+            },
+          });
+        }
+        default:
+          throw new Error(`unexpected ${operation(request)}`);
+      }
+    });
+    const api = repository();
+    const input = {
+      location: "STORE-FRONT" as const,
+      items: [{ productId: "prd-1", physicalQty: 1 }],
+    };
+
+    await expect(api.createOpname(input)).rejects.toThrow("draf");
+    await expect(api.submitOpname("opn-1")).rejects.toBeInstanceOf(
+      MutationOutcomeUnknown,
+    );
+
+    const fresh = await api.createOpname(input);
+    expect(fresh.id).toBe("opn-2");
+    expect(createKeys).toHaveLength(2);
+    expect(createKeys[1]).not.toBe(createKeys[0]);
+  });
+
+  it("releases the failed-create intent when the recovered opname is approved or rejected", async () => {
+    const createKeys: string[] = [];
+    const drafts = new Map<
+      string,
+      Omit<typeof opnameNode, "submittedAt"> & { submittedAt: string | null }
+    >();
+    let submitAttempts = 0;
+
+    stub = stubFetch((request) => {
+      switch (operation(request)) {
+        case "WebCreateOpname": {
+          const input = request.body?.variables?.input as {
+            clientRequestId: string;
+          };
+          createKeys.push(input.clientRequestId);
+          let draft = drafts.get(input.clientRequestId);
+          if (!draft) {
+            const created = {
+              ...opnameNode,
+              id: `opn-${drafts.size + 1}`,
+              submittedAt: null,
+            };
+            drafts.set(input.clientRequestId, created);
+            draft = created;
+          }
+          return graphqlData({ createOpname: draft });
+        }
+        case "WebSubmitOpname": {
+          submitAttempts += 1;
+          if (submitAttempts === 1) {
+            return jsonResponse({ message: "boom" }, 503);
+          }
+          const id = request.body?.variables?.id as string;
+          return graphqlData({
+            submitOpname: {
+              ...opnameNode,
+              id,
+              status: "PENDING",
+              submittedAt: "2026-12-08T01:00:00Z",
+            },
+          });
+        }
+        case "WebApproveOpname":
+          return graphqlData({
+            approveOpname: {
+              ...opnameNode,
+              id: "opn-1",
+              status: "APPROVED",
+            },
+          });
+        default:
+          throw new Error(`unexpected ${operation(request)}`);
+      }
+    });
+    const api = repository();
+    const input = {
+      location: "STORE-FRONT" as const,
+      items: [{ productId: "prd-1", physicalQty: 1 }],
+    };
+
+    await expect(api.createOpname(input)).rejects.toThrow("draf");
+    await api.setOpnameStatus("opn-1", "APPROVED");
+
+    const fresh = await api.createOpname(input);
+    expect(fresh.id).toBe("opn-2");
+    expect(createKeys).toHaveLength(2);
+    expect(createKeys[1]).not.toBe(createKeys[0]);
+  });
 });
 
-// createCategory has no web writer path yet, so it is not covered here.
 describe("other web mutations", () => {
   const purchase = (unitCost: number | undefined) => ({
     supplierName: "PT Sumber",
@@ -964,12 +1238,10 @@ describe("other web mutations", () => {
 
     await api.saveSupplier({
       id: "",
-      code: "SUP-1",
       name: "PT Sumber",
-      contact: "Tidak disimpan",
       phone: "021",
       address: "Gudang",
-      termDays: 14,
+      notes: "Kirim pagi",
       payable: 0,
       active: true,
     });
@@ -983,6 +1255,7 @@ describe("other web mutations", () => {
       "notes",
       "phone",
     ]);
+    expect(supplierInput.notes).toBe("Kirim pagi");
     expect(supplierInput.clientRequestId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     );
@@ -1012,14 +1285,32 @@ describe("other web mutations", () => {
       receiptSize: "80mm",
       showPrice: true,
       defaultLocation: "WH-BACK",
-      lowStockPercent: 12,
+      lowStockGuidance: "Hubungi gudang.",
     });
     const storeInput = stub.calls.find(
       (call) => operation(call) === "WebUpdateStoreSettings",
     )?.body?.variables?.input as Record<string, unknown>;
+    expect(storeInput).toMatchObject({ lowStockGuidance: "Hubungi gudang." });
     expect(storeInput).not.toHaveProperty("receiptSize");
     expect(storeInput).not.toHaveProperty("showPrice");
     expect(storeInput).not.toHaveProperty("lowStockPercent");
+
+    await api.saveSettings({
+      name: "Toko",
+      tagline: "",
+      address: "",
+      city: "",
+      phone: "",
+      taxId: "",
+      receiptSize: "80mm",
+      showPrice: true,
+      defaultLocation: "WH-BACK",
+      lowStockGuidance: "   ",
+    });
+    const clearedInput = stub.calls
+      .filter((call) => operation(call) === "WebUpdateStoreSettings")
+      .at(-1)?.body?.variables?.input as Record<string, unknown>;
+    expect(clearedInput.lowStockGuidance).toBeNull();
 
     await api.saveReceiptSettings({
       paperSize: "80mm",
@@ -1194,12 +1485,10 @@ describe("customer and supplier active status", () => {
   });
   const supplier = (overrides: Record<string, unknown> = {}) => ({
     id: "",
-    code: "SUP-1",
     name: "PT Sumber",
-    contact: "",
     phone: "",
     address: "",
-    termDays: 14,
+    notes: "",
     payable: 0,
     active: true,
     ...overrides,

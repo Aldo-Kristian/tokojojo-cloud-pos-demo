@@ -12,15 +12,18 @@ https://tokojojo-demo.hasino.dev
 Cloudflare Tunnel (outbound-only cloudflared container)
         |
         v
-caddy (web image: SPA + /graphql proxy)
+caddy (web image: SPA + /graphql + /auth/nonce proxy)
         |
         v
 api (API image) ---> postgres (private data network)
 ```
 
 The demo is public (no Cloudflare Access gate). The web dashboard, Android
-app, and Tauri POS all use the same hostname and `/graphql` endpoint. The
-current `compose.prod.example.yaml` is the deployment template; Caddyfile and
+app, and Tauri POS all use the same hostname and `/graphql` endpoint. Native
+clients also need `GET /auth/nonce` on that hostname for signed requests; Caddy
+must proxy both paths to the API so the SPA fallback never answers them with
+`index.html`. The current `compose.prod.example.yaml` is the deployment
+template; Caddyfile and
 SPA assets are baked into the web image. Caddy and the API publish no host
 ports. Secret values live only in external Podman secrets. This repository
 provides the images, CI publishing, and runbook; provisioning EC2, Cloudflare
@@ -178,8 +181,8 @@ In the Cloudflare dashboard for `hasino.dev`:
 2. Add a public hostname `tokojojo-demo.hasino.dev` routed to
    `http://caddy:80`.
 3. Leave Cloudflare Access disabled for this public demo. Do not enable caching
-   or header transforms on `/graphql`; preserve `Host`, `Origin`, `Cookie`,
-   `Set-Cookie`, and `X-CSRF-Token`.
+   or header transforms on `/graphql` or `/auth/nonce`; preserve `Host`,
+   `Origin`, `Cookie`, `Set-Cookie`, and `X-CSRF-Token`.
 4. Do not publish Caddy ports on the host; Cloudflare Tunnel is the only ingress.
 
 `cloudflared` reads `TUNNEL_TOKEN_FILE=/run/secrets/cloudflare_tunnel_token` and
@@ -239,6 +242,11 @@ podman exec "$container" wget -qO- --header='Host: tokojojo-demo.hasino.dev' \
 # Public checks once the tunnel route is active
 curl -fsS https://tokojojo-demo.hasino.dev/ | grep -q '<div id="root">'
 curl -sS -o /dev/null -w '%{http_code}\n' https://tokojojo-demo.hasino.dev/assets/missing.js  # expect 404
+# Native nonce endpoint must return API JSON, never the SPA index.html
+curl -sS -D - -o /dev/null \
+  -H 'X-Device-Id: 00000000-0000-4000-8000-000000000000' \
+  -H 'X-Device-Key-Id: check' \
+  https://tokojojo-demo.hasino.dev/auth/nonce | grep -qi '^content-type: application/json'
 
 # Web login + CSRF mutation
 curl -i -c /tmp/tokojojo.cookies \
@@ -307,7 +315,7 @@ does not enter shell history. Use the same password for the keystore and key,
 or set them separately as prompted. On macOS use
 `base64 -i release.jks | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64 -R ...`.
 
-## 7. Daily backup and restore
+## 7. Daily backup, restore, and demo reset
 
 The backup script and unit files are already installed under `/opt/tokojojo/`
 from section 3. As the `deploy` user, install the units into the user systemd
@@ -330,6 +338,17 @@ The timer runs daily at `02:30` UTC with `Persistent=true`. To run it manually:
 prints secrets. For a cron alternative, run
 `/opt/tokojojo/backup-postgres.sh` as `deploy` at `30 2 * * *`.
 
+Take a backup before resetting the demo or before the demo starts, and copy
+the latest dump off-host:
+
+```bash
+cd /opt/tokojojo
+systemctl --user start tokojojo-backup.service
+# Or run the script directly:
+/opt/tokojojo/backup-postgres.sh
+ls -lh /var/backups/tokojojo/
+```
+
 Restore procedure (stop API first so no writes occur during restore):
 
 ```bash
@@ -344,6 +363,68 @@ podman-compose --env-file .env -f compose.yaml up -d api
 For stronger durability, snapshot the EBS volume and copy dumps off-host (S3
 or another server) — off-host backup is a follow-up production need, not built
 in here.
+
+### Reset data demo
+
+Reset is destructive and only for the disposable demo database. It stops the
+API, drops the whole database (sales, returns, devices, sessions, custom users,
+products, categories, customers, and ledger rows), recreates it empty, runs
+migrations, and seeds fresh demo data. Back up first if any existing data must
+be kept.
+
+```bash
+cd /opt/tokojojo
+podman-compose --env-file .env -f compose.yaml stop api
+podman-compose --env-file .env -f compose.yaml exec -T postgres \
+  psql -U tokojojo -d postgres -v ON_ERROR_STOP=1 \
+  -c 'DROP DATABASE IF EXISTS tokojojo WITH (FORCE);' \
+  -c 'CREATE DATABASE tokojojo OWNER tokojojo;'
+podman-compose --env-file .env -f compose.yaml run --rm api \
+  ./node_modules/.bin/drizzle-kit migrate
+podman-compose --env-file .env -f compose.yaml run --rm -e SEED_ALLOW=1 api \
+  node --import tsx src/db/seed.ts
+podman-compose --env-file .env -f compose.yaml up -d
+```
+
+Verify the reset with the freshly seeded `owner` / `tokojojo_dev` account,
+product count `6`, and non-zero stock value:
+
+```bash
+BASE_URL=https://tokojojo-demo.hasino.dev
+rm -f /tmp/tokojojo-reset.cookies
+curl -fsS -c /tmp/tokojojo-reset.cookies \
+  -H 'Content-Type: application/json' \
+  -H 'X-Client-Platform: WEB' \
+  --data '{"query":"mutation { login(input: { username: \"owner\", password: \"tokojojo_dev\" }) { user { username role } } }"}' \
+  "$BASE_URL/graphql"
+CSRF="$(awk '$6 == "__Host-tokojojo_csrf" { print $7 }' /tmp/tokojojo-reset.cookies)"
+curl -fsS -b /tmp/tokojojo-reset.cookies \
+  -H 'Content-Type: application/json' \
+  -H "X-CSRF-Token: $CSRF" \
+  --data '{"query":"{ products(page: { page: 1, pageSize: 100 }) { pageInfo { total } } stockSummary { totalValue } }"}' \
+  "$BASE_URL/graphql"
+curl -fsS -b /tmp/tokojojo-reset.cookies \
+  -H 'Content-Type: application/json' \
+  -H "X-CSRF-Token: $CSRF" \
+  --data '{"query":"mutation { logout }"}' "$BASE_URL/graphql" >/dev/null
+rm -f /tmp/tokojojo-reset.cookies
+```
+
+Expected result: login returns `owner` / `OWNER`, `products.pageInfo.total` is
+`6`, and `stockSummary.totalValue` is `12612800` (non-zero; fresh seed has
+opening stock valued at each product's `avg_cost`). Rotate the seeded accounts
+again before sharing the URL (section 5). A fresh seed has no sales, so Dashboard
+and sales-report HPP/margin remain zero until a sale exists.
+
+Rerunning the seed command is **not** a reset. The seed only upserts fixed seed
+rows and leaves existing transactions, devices, customers, and extra
+products/categories intact. It also overwrites the seeded `owner`, `admin`,
+`kasir`, and `gudang` password hashes back to `tokojojo_dev` and reactivates
+them, so do not run it in the middle of a demo. Seed product `avg_cost` values
+are written on insert; `ON CONFLICT (id) DO UPDATE` intentionally does not
+update `avg_cost`, so a database seeded before these cost values existed keeps
+its old values until it is reset or a purchase updates the product average
+cost.
 
 ## 8. Updates and rollback
 
@@ -384,8 +465,8 @@ migration must be reverted.
 - [ ] Seeded OWNER/demo credentials rotated before sharing the URL.
 - [ ] Android keystore/passwords stored only as GitHub Actions secrets; never
       committed. POS pepper/config never committed.
-- [ ] `Caddyfile` CSP hash and Caddy validation pass in CI; `infra` compose
-      validation passes.
+- [ ] `Caddyfile` CSP hash, native proxy routes (`/graphql`, `/auth/nonce`),
+      and Caddy validation pass in CI; `infra` compose validation passes.
 - [ ] Daily backup runs and a restore has been tested; EBS volume snapshot
       policy decided.
 - [ ] GHCR packages are public and EC2 can pull without registry credentials.

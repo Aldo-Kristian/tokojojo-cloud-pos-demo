@@ -49,6 +49,8 @@ export function UsersPage() {
   const [temporaryPassword, setTemporaryPassword] = createSignal<string | null>(
     null,
   );
+  const [resetTarget, setResetTarget] = createSignal<User | null>(null);
+  const [resetting, setResetting] = createSignal(false);
   const [newPassword, setNewPassword] = createSignal("");
   const [createdUserId, setCreatedUserId] = createSignal("");
   const [saving, setSaving] = createSignal(false);
@@ -99,6 +101,46 @@ export function UsersPage() {
     setTemporaryPassword(null);
     setNewPassword("");
   });
+
+  const confirmResetPassword = async () => {
+    if (resetting()) return;
+    const target = resetTarget();
+    if (!target) return;
+    const isSelf = target.id === auth.user()?.id;
+    setResetting(true);
+    let password: string;
+    try {
+      password = await repository.resetUserPassword(target.id);
+    } catch (caught) {
+      if (isUnknownOutcome(caught) && !isSelf) {
+        await invalidateMutation(
+          queryClient,
+          auth.user()?.id,
+          "resetUserPassword",
+        );
+      }
+      toast.notify(
+        caught instanceof Error ? caught.message : "Password gagal direset.",
+        "danger",
+      );
+      setResetting(false);
+      return;
+    }
+    setResetTarget(null);
+    setTemporaryPassword(password);
+    setResetting(false);
+    if (!isSelf) {
+      try {
+        await invalidateMutation(
+          queryClient,
+          auth.user()?.id,
+          "resetUserPassword",
+        );
+      } catch {
+        // Keep the one-time password visible even if list refresh fails.
+      }
+    }
+  };
 
   const openEditor = (user: User | null) => {
     setNewPassword("");
@@ -350,22 +392,8 @@ export function UsersPage() {
                                     size="sm"
                                     variant="ghost"
                                     aria-label={`Reset password ${user.name}`}
-                                    onClick={async () => {
-                                      try {
-                                        const password =
-                                          await repository.resetUserPassword(
-                                            user.id,
-                                          );
-                                        setTemporaryPassword(password);
-                                      } catch (caught) {
-                                        toast.notify(
-                                          caught instanceof Error
-                                            ? caught.message
-                                            : "Password gagal direset.",
-                                          "danger",
-                                        );
-                                      }
-                                    }}
+                                    disabled={resetting()}
+                                    onClick={() => setResetTarget(user)}
                                   >
                                     <KeyRound size={14} />
                                   </Button>
@@ -464,37 +492,31 @@ export function UsersPage() {
                     </For>
                   </Select>
                 </Field>
-                <Field
-                  label="Email"
-                  hint={mockMode ? undefined : "Email tidak disimpan server."}
-                >
-                  <Input
-                    type="email"
-                    value={form().email}
-                    disabled={!mockMode}
-                    onInput={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        email: event.currentTarget.value,
-                      }))
-                    }
-                  />
-                </Field>
-                <Field
-                  label="Telepon"
-                  hint={mockMode ? undefined : "Telepon tidak disimpan server."}
-                >
-                  <Input
-                    value={form().phone}
-                    disabled={!mockMode}
-                    onInput={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        phone: event.currentTarget.value,
-                      }))
-                    }
-                  />
-                </Field>
+                <Show when={mockMode}>
+                  <Field label="Email">
+                    <Input
+                      type="email"
+                      value={form().email}
+                      onInput={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          email: event.currentTarget.value,
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Field label="Telepon">
+                    <Input
+                      value={form().phone}
+                      onInput={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          phone: event.currentTarget.value,
+                        }))
+                      }
+                    />
+                  </Field>
+                </Show>
               </div>
               <Show when={!isEditMode() && !mockMode}>
                 <Field label="Password awal" required>
@@ -524,6 +546,55 @@ export function UsersPage() {
               </Field>
             </div>
           </Modal>
+        </Show>
+
+        <Show when={resetTarget()}>
+          {(user) => (
+            <Modal
+              open
+              onOpenChange={(open) => {
+                if (!open && !resetting()) setResetTarget(null);
+              }}
+              title={`Reset password ${user().name}?`}
+              description="Password saat ini akan diganti dan pengguna harus masuk kembali."
+              footer={
+                <>
+                  <Button
+                    onClick={() => setResetTarget(null)}
+                    disabled={resetting()}
+                  >
+                    Batal
+                  </Button>
+                  <Button
+                    variant="soft-danger"
+                    loading={resetting()}
+                    disabled={resetting()}
+                    onClick={() => void confirmResetPassword()}
+                  >
+                    Reset password
+                  </Button>
+                </>
+              }
+            >
+              <p class="text-sm text-ink-secondary">
+                Password pengguna <b class="text-ink">{user().name}</b> (
+                <span class="font-mono">{user().username}</span>) akan diganti
+                dengan password sementara acak.
+              </p>
+              <p class="mt-2 text-sm text-ink-secondary">
+                Sesi dan token pengguna ini akan dicabut sehingga ia harus masuk
+                kembali dengan password baru. Tindakan ini tidak dapat
+                dibatalkan.
+              </p>
+              <Show when={user().id === auth.user()?.id}>
+                <p class="mt-2 text-sm font-semibold text-danger">
+                  Ini adalah akun Anda sendiri. Setelah reset, sesi Anda akan
+                  berakhir dan Anda harus masuk kembali dengan password
+                  sementara tersebut.
+                </p>
+              </Show>
+            </Modal>
+          )}
         </Show>
 
         <Show when={temporaryPassword()}>

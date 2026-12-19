@@ -49,6 +49,8 @@ import {
   type WebCompleteTransferMutation,
   WebCreateCashFlowDocument,
   type WebCreateCashFlowMutation,
+  WebCreateCategoryDocument,
+  type WebCreateCategoryMutation,
   WebCreateCustomerDocument,
   type WebCreateCustomerMutation,
   WebCreateOpnameDocument,
@@ -121,8 +123,12 @@ import {
   type WebSuppliersQuery,
   WebTransfersDocument,
   type WebTransfersQuery,
+  WebUpdateCategoryDocument,
+  type WebUpdateCategoryMutation,
   WebUpdateCustomerDocument,
   type WebUpdateCustomerMutation,
+  WebUpdateOpnameDocument,
+  type WebUpdateOpnameMutation,
   WebUpdateProductDocument,
   type WebUpdateProductMutation,
   WebUpdateReceiptSettingsDocument,
@@ -155,6 +161,7 @@ import {
   StockLocation,
   type StockThresholdInput,
   type SupplierInput,
+  type UpdateOpnameInput,
   type UpdateProductInput,
   type UpdateReceiptSettingsInput,
   type UpdateStoreSettingsInput,
@@ -169,10 +176,13 @@ import {
   keyedClientRequestId,
   mapMutationError,
   moneyString,
+  MutationOutcomeUnknown,
   PartialSaveError,
   quantityString,
   refundMethodToApi,
   releaseKeyedIntent,
+  releaseKeyedIntentForResult,
+  rememberKeyedResult,
 } from "./mutations";
 import type { Repository } from "./repository";
 import type {
@@ -325,12 +335,13 @@ function supplierInput(supplier: {
   name: string;
   phone: string;
   address: string;
+  notes: string;
 }): SupplierInput {
   return {
     name: supplier.name.trim(),
     phone: optionalText(supplier.phone),
     address: optionalText(supplier.address),
-    notes: null,
+    notes: optionalText(supplier.notes),
   };
 }
 
@@ -351,11 +362,10 @@ async function runMutation<T>(work: () => Promise<T>): Promise<T> {
 /**
  * Refreshes the affected lists after an unknown mutation outcome so the user
  * can inspect the committed state before deciding whether to submit again.
- * Keyed creates (product, customer, supplier, user, purchase, purchase payment,
- * cash flow) keep their clientRequestId for replay through this wrapper.
- * Updates and non-keyed writes cannot be replayed safely, so a duplicate submit
- * could duplicate their effects. `createCategory` has no web writer path yet,
- * so it does not send a key.
+ * Keyed creates (product, category, customer, supplier, user, purchase,
+ * purchase payment, cash flow) keep their clientRequestId for replay through
+ * this wrapper. Updates and non-keyed writes cannot be replayed safely, so a
+ * duplicate submit could duplicate their effects.
  */
 async function runMutationWithRefresh<T>(
   work: () => Promise<T>,
@@ -390,6 +400,13 @@ async function runKeyedCreate<T>(
       releaseKeyedIntent(operation, payload);
     }
     throw error;
+  }
+}
+
+class OpnameDraftSubmitUnknown extends MutationOutcomeUnknown {
+  constructor(message: string) {
+    super(message);
+    Object.setPrototypeOf(this, OpnameDraftSubmitUnknown.prototype);
   }
 }
 
@@ -464,6 +481,60 @@ export function createApiRepository(): Repository {
         WebCategoriesDocument,
       );
       return mapCategories(data.categories);
+    },
+
+    async createCategory(name: string): Promise<string> {
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error("Nama kategori wajib diisi.");
+      const input = { name: trimmed };
+      const refresh = [
+        () => requestGraphQL<WebCategoriesQuery>(WebCategoriesDocument),
+      ];
+      const created = await runKeyedCreate(
+        "createCategory",
+        input,
+        async (clientRequestId) => {
+          const data = await requestGraphQL<WebCreateCategoryMutation>(
+            WebCreateCategoryDocument,
+            { input: { ...input, clientRequestId } },
+          );
+          return data.createCategory;
+        },
+        refresh,
+      );
+      return created.name;
+    },
+
+    async renameCategory(
+      currentName: string,
+      newName: string,
+    ): Promise<string> {
+      const current = currentName.trim();
+      const next = newName.trim();
+      if (!next) throw new Error("Nama kategori wajib diisi.");
+      const categories = await requestGraphQL<WebCategoriesQuery>(
+        WebCategoriesDocument,
+      );
+      const category = categories.categories.find(
+        (entry) => entry.name === current,
+      );
+      if (!category) throw new Error("Kategori tidak ditemukan.");
+      const refresh = [
+        () => requestGraphQL<WebCategoriesQuery>(WebCategoriesDocument),
+        () =>
+          requestGraphQL<WebProductsQuery>(WebProductsDocument, {
+            page: { page: 1, pageSize: 100 },
+            sort: { field: "name", direction: "ASC" },
+          }),
+      ];
+      const updated = await runMutationWithRefresh(async () => {
+        const data = await requestGraphQL<WebUpdateCategoryMutation>(
+          WebUpdateCategoryDocument,
+          { id: category.id, input: { name: next } },
+        );
+        return data.updateCategory;
+      }, refresh);
+      return updated.name;
     },
 
     async listCustomers() {
@@ -1173,49 +1244,111 @@ export function createApiRepository(): Repository {
           input: createInput,
         }),
       );
+      const createdId = created.createOpname.id;
 
       try {
         const submitted = await runMutation(() =>
           requestGraphQL<WebSubmitOpnameMutation>(WebSubmitOpnameDocument, {
-            id: created.createOpname.id,
+            id: createdId,
           }),
         );
         const opname = mapOpname(submitted.submitOpname);
         releaseKeyedIntent("createOpname", canonical);
+        releaseKeyedIntentForResult("createOpname", createdId);
         return opname;
       } catch (error) {
-        await Promise.allSettled([
-          requestGraphQL<WebOpnamesQuery>(WebOpnamesDocument, {
-            page: { page: 1, pageSize: 100 },
-            sort: { field: "createdAt", direction: "DESC" },
-          }),
-        ]);
+        rememberKeyedResult("createOpname", canonical, createdId);
         const message =
           error instanceof Error ? error.message : "Pengajuan opname gagal.";
+        if (isUnknownOutcome(error)) {
+          throw new OpnameDraftSubmitUnknown(
+            `Opname tersimpan sebagai draf dan belum diajukan: ${message}`,
+          );
+        }
         throw new Error(
           `Opname tersimpan sebagai draf dan belum diajukan: ${message}`,
         );
       }
     },
 
+    async updateOpname(
+      id: string,
+      items: Array<{ productId: string; physicalQty: number }>,
+    ): Promise<Opname> {
+      const input: UpdateOpnameInput = {
+        items: items
+          .map((item) => ({
+            productId: item.productId,
+            physicalQty: quantityString(item.physicalQty),
+          }))
+          .sort((left, right) => left.productId.localeCompare(right.productId)),
+      };
+      const refresh = [
+        () =>
+          requestGraphQL<WebOpnamesQuery>(WebOpnamesDocument, {
+            page: { page: 1, pageSize: 100 },
+            sort: { field: "createdAt", direction: "DESC" },
+          }),
+      ];
+      try {
+        const data = await runMutationWithRefresh(
+          () =>
+            requestGraphQL<WebUpdateOpnameMutation>(WebUpdateOpnameDocument, {
+              id,
+              input,
+            }),
+          refresh,
+        );
+        return mapOpname(data.updateOpname);
+      } finally {
+        releaseKeyedIntentForResult("createOpname", id);
+      }
+    },
+
+    async submitOpname(id: string): Promise<Opname> {
+      const refresh = [
+        () =>
+          requestGraphQL<WebOpnamesQuery>(WebOpnamesDocument, {
+            page: { page: 1, pageSize: 100 },
+            sort: { field: "createdAt", direction: "DESC" },
+          }),
+      ];
+      try {
+        const data = await runMutationWithRefresh(
+          () =>
+            requestGraphQL<WebSubmitOpnameMutation>(WebSubmitOpnameDocument, {
+              id,
+            }),
+          refresh,
+        );
+        return mapOpname(data.submitOpname);
+      } finally {
+        releaseKeyedIntentForResult("createOpname", id);
+      }
+    },
+
     async setOpnameStatus(id, status): Promise<void> {
-      if (status === "APPROVED") {
-        await runMutation(() =>
-          requestGraphQL<WebApproveOpnameMutation>(WebApproveOpnameDocument, {
-            id,
-          }),
-        );
-        return;
+      try {
+        if (status === "APPROVED") {
+          await runMutation(() =>
+            requestGraphQL<WebApproveOpnameMutation>(WebApproveOpnameDocument, {
+              id,
+            }),
+          );
+          return;
+        }
+        if (status === "REJECTED") {
+          await runMutation(() =>
+            requestGraphQL<WebRejectOpnameMutation>(WebRejectOpnameDocument, {
+              id,
+            }),
+          );
+          return;
+        }
+        throw new Error("Status opname hanya dapat disetujui atau ditolak.");
+      } finally {
+        releaseKeyedIntentForResult("createOpname", id);
       }
-      if (status === "REJECTED") {
-        await runMutation(() =>
-          requestGraphQL<WebRejectOpnameMutation>(WebRejectOpnameDocument, {
-            id,
-          }),
-        );
-        return;
-      }
-      throw new Error("Status opname hanya dapat disetujui atau ditolak.");
     },
 
     async createCashFlow(input): Promise<CashFlow> {
@@ -1367,6 +1500,7 @@ export function createApiRepository(): Repository {
         defaultLocation: apiLocations.locationToApi[
           settingsValue.defaultLocation
         ] as unknown as StockLocation,
+        lowStockGuidance: optionalText(settingsValue.lowStockGuidance),
       };
       const data = await runMutation(() =>
         requestGraphQL<WebUpdateStoreSettingsMutation>(

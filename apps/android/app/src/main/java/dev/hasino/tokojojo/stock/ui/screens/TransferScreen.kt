@@ -282,11 +282,12 @@ private fun TransferCreateDialog(
     val colors = LocalTokoColors.current
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val activeProducts = state.products.filter { it.isActive }
     var from by remember { mutableStateOf(Location.WAREHOUSE) }
     var to by remember { mutableStateOf(Location.STORE) }
     var productId by remember {
         mutableStateOf(
-            state.products
+            activeProducts
                 .firstOrNull()
                 ?.id
                 .orEmpty(),
@@ -294,7 +295,7 @@ private fun TransferCreateDialog(
     }
     var unitId by remember {
         mutableStateOf(
-            state.products
+            activeProducts
                 .firstOrNull()
                 ?.baseUnit
                 ?.id
@@ -310,7 +311,7 @@ private fun TransferCreateDialog(
     var submitting by remember { mutableStateOf(false) }
     val operationSubmitting = StockDraftOperation.TRANSFER_CREATE in state.submittingOperations
     val isSubmitting = submitting || operationSubmitting
-    val product = state.products.firstOrNull { it.id == productId }
+    val product = activeProducts.firstOrNull { it.id == productId }
     val unit = product?.units?.firstOrNull { it.id == unitId } ?: product?.baseUnit
     val available =
         product?.let { if (from == Location.WAREHOUSE) it.warehouseStock else it.storeStock } ?: java.math.BigDecimal.ZERO
@@ -385,7 +386,7 @@ private fun TransferCreateDialog(
                     )
                 }
                 DropdownMenu(expanded = productMenu, onDismissRequest = { productMenu = false }) {
-                    state.products.forEach { item ->
+                    activeProducts.forEach { item ->
                         DropdownMenuItem(
                             text = { Text(item.name, fontFamily = PlusJakarta, fontSize = 14.sp) },
                             onClick = {
